@@ -254,8 +254,9 @@ repeatability than a complex model — and every change happens where you can wa
 it is worth being precise about who heats what.</p>
 
 <p><strong>The rule:</strong> a tool heats when it is picked up. <code>PRINT_START</code> only
-heats the starting tool (to <code>soak_temp</code> while the machine levels, then to print
-temperature on <code>T&lt;n&gt;</code>). Every other tool stays off until its first pickup. On
+heats no nozzle while the machine homes, levels and meshes — probing never involves a nozzle.
+The starting tool heats on its <code>T&lt;n&gt;</code> after the mesh, every other tool on its
+first pickup. On
 pickup the manager <em>always</em> heats the tool to its print temperature and
 <strong>waits</strong> before anything is extruded, so a cold nozzle is structurally impossible
 regardless of what the slicer emitted. If no temperature is known at all it aborts with that
@@ -349,9 +350,8 @@ overwriting them:</p>
       change, a slider pull): a live target above <code>print_temp_min</code> at pickup wins and
       is kept. The console says so when it differs from the memorised value.</li>
   <li><strong>At or below <code>print_temp_min</code> never counts as a print
-      temperature.</strong> That is a switched-off heater, Orca's idle temperature, or
-      <code>PRINT_START</code>'s soak. The pickup heats to the memorised value instead. Keep
-      <code>soak_temp</code> at or below <code>print_temp_min</code>.</li>
+      temperature.</strong> That is a switched-off heater or Orca's idle temperature. The pickup
+      heats to the memorised value instead.</li>
 </ul>
 <div class="callout tip">
   <span class="callout-title">Temperature towers</span>
@@ -372,14 +372,14 @@ drop the <code>.example</code>, and include it <em>after</em> <code>tools.cfg</c
   <li><code>_VORTAC_ENSURE_EMPTY</code> — parks whatever is held before anything probes
       (it homes first if PRINT_START has not, because parking is an absolute move to the
       dock). Probing itself stays refused while a tool is held.</li>
-  <li>Bed to temperature, only the starting tool to <code>soak_temp</code>, hot enough not to
-      sit cold, cold enough not to ooze during levelling. Every other tool stays off.</li>
+  <li>Bed to temperature, every nozzle off. Levelling and meshing need no hot nozzle, so no tool
+      oozes or burns filament in its dock while the machine probes.</li>
   <li><code>QUAD_GANTRY_LEVEL</code> → <code>BED_MESH_*</code>, both with an empty carriage.
       <strong>No <code>G28 Z</code> after QGL</strong> — that would reset the gantry to flat
       and throw the levelling away.</li>
   <li><code>VORTAC_DETECT</code> only if the dock map is not valid yet (<code>auto_detect</code>
-      already ran it at startup), then <code>T&lt;n&gt;</code>, then <code>M109</code>, then the
-      prime line. Print temperature is only reached once the tool is actually on the carriage.</li>
+      already ran it at startup), then <code>T&lt;n&gt;</code>, which heats the starting tool to its
+      print temperature and waits, then the prime line.</li>
   <li>Both conditionals can be forced with <code>variable_always_home</code> /
       <code>variable_always_detect</code> in <code>_VORTAC_PRINT_VARS</code>.</li>
   <li><code>PRINT_END</code> retracts, hops, kills the hotends, runs <code>VORTAC_UNLOAD</code>
@@ -387,7 +387,7 @@ drop the <code>.example</code>, and include it <em>after</em> <code>tools.cfg</c
       otherwise a cancelled print leaves a tool on the carriage and the next
       <code>PRINT_START</code> cannot probe.</li>
 </ul>
-<p>Everything tunable (soak, prime line, park position)
+<p>Everything tunable (bed soak, prime line, park position)
 sits in <code>[gcode_macro _VORTAC_PRINT_VARS]</code>. Edit the variables, not the macros.</p>
 
 <h3 id="tool-hooks">Retract, park heater and the wait</h3>

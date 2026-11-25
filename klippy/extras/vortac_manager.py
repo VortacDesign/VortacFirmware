@@ -362,11 +362,9 @@ class VortacManager:
                     f"DOCS/first-print.html#orca-temps")
         self.park_heater = config.getchoice(
             'park_heater', {'off': 'off', 'keep': 'keep'}, default='off')
-        # Targets at or below this are the machine idling (soak during
-        # PRINT_START, a slicer idle temperature, cooldown at PRINT_END),
-        # never a print temperature to come back to. Deliberately NOT the
-        # macros' soak_temp: this one bounds a safety decision, that one is a
-        # comfort setting.
+        # Targets at or below this are the machine idling (a slicer idle
+        # temperature, cooldown at PRINT_END), never a print temperature to
+        # come back to.
         self.print_temp_min = config.getfloat(
             'print_temp_min', default=150.0, minval=0.0)
         # On top of the slicer's own tool-change retract, which happens
@@ -2383,14 +2381,14 @@ class VortacManager:
             return
         st = self._temp_state(tool)
         # Retract only if the nozzle is actually molten. The carriage is also
-        # emptied during PRINT_START, with every nozzle at soak temperature,
-        # and a G1 E there would abort the print start.
+        # emptied during PRINT_START, with every nozzle off, and a G1 E
+        # there would abort the print start.
         if self.park_retract > 0.0 and status.get('can_extrude'):
             self._extrude(-self.park_retract, self.park_retract_speed)
             st['retracted'] = True
         target = float(status.get('target') or 0.0)
-        # At or below print_temp_min the machine is idling (soak, or a
-        # slicer idle temperature set just before the T<n>) -- keep the
+        # At or below print_temp_min the machine is idling (a slicer idle
+        # temperature set just before the T<n>) -- keep the
         # print temperature remembered from the last real one.
         if target > self.print_temp_min:
             st['print_temp'] = target
@@ -2415,7 +2413,7 @@ class VortacManager:
         # purpose while the tool sat parked -- a slicer preheat, a layer
         # temperature change, a slider pull in a UI -- and it wins. At or
         # below print_temp_min the tool is off or idling (park_heater: off,
-        # a slicer idle temperature, PRINT_START's soak), so the memorised
+        # a slicer idle temperature), so the memorised
         # print temperature is the one to come back to.
         if live > self.print_temp_min:
             target = live
