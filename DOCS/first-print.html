@@ -165,7 +165,7 @@ not a filament changer.</p>
     <tr><td>G-code flavor</td><td><code>Klipper</code></td><td>Enables <code>SET_VELOCITY_LIMIT</code>, arc fitting and the Klipper-style placeholders.</td></tr>
     <tr><td>Extruders</td><td>one per tool</td><td>Extruder 1 = <code>T0</code>, extruder 2 = <code>T1</code>, … Numbering is the <em>include order</em> in <code>tools.cfg</code>.</td></tr>
     <tr><td>Single Extruder Multi Material</td><td><strong>off</strong></td><td>Each tool carries its own hotend; Orca must emit real tool changes, not filament swaps.</td></tr>
-    <tr><td>Extruder offset X/Y</td><td><code>0, 0</code> for every extruder</td><td>Offsets live in Klipper (<code>gcode_offset_x/y/z</code>). Two sets silently add up.</td></tr>
+    <tr><td>Extruder offset X/Y</td><td><code>0, 0</code> for every extruder</td><td>Offsets live in Klipper (<code>nozzle_offset_x/y/z</code>). Two sets silently add up.</td></tr>
     <tr><td>Bed size / origin</td><td>your machine</td><td>Docks sit outside the print area — do not shrink the bed to "make room".</td></tr>
     <tr><td>Z hop when retracting</td><td>on, ~0.4 mm</td><td>Long travels to the dock row cross finished perimeters.</td></tr>
     <tr><td>Retraction length</td><td>per tool</td><td>A tool that sits parked for a whole layer oozes far more than in a single-tool print.</td></tr>
@@ -211,19 +211,14 @@ SET_PRINT_STATS_INFO CURRENT_LAYER={layer_num + 1}</code></pre>
 <p>and in <strong>Machine start G-code</strong>, after <code>PRINT_START</code>:
 <code>SET_PRINT_STATS_INFO TOTAL_LAYER={total_layer_count}</code>.</p>
 
-<div class="callout danger">
-  <span class="callout-title">Exactly one <code>PRINT_START</code> — a second one wrecks the offsets</span>
+<div class="callout warn">
+  <span class="callout-title">Exactly one <code>PRINT_START</code></span>
   <p>A duplicate line in the machine start G-code (the old one left in place above the new one)
-  is easy to end up with and used to end in the bed. The second <code>PRINT_START</code> zeroes
-  the gcode offset while the tool fetched by the first one is still on the carriage. The manager
-  reads the live offset at the start of every tool change and treats whatever exceeds the held
-  tool's <em>configured</em> offset as deliberate babystepping to carry across the change — so a
-  zeroed offset reads as "the user babystepped by minus the whole tool offset". It carries that
-  faithfully through the park and the next pickup, where it cancels the real offset out. The
-  nozzle then sits one full tool offset too low.</p>
-  <p>Fixed on both sides: <code>PRINT_START</code> now zeroes the offset only <em>after</em>
-  <code>_VORTAC_ENSURE_EMPTY</code>, and it aborts with a clear message if it is called twice for
-  one print. Still: check the sliced file, <code>PRINT_START</code> must appear exactly once.</p>
+  is easy to end up with. It is safe — <code>PRINT_START</code> zeroes the gcode offset only
+  <em>after</em> <code>_VORTAC_ENSURE_EMPTY</code>, and the manager refuses to drop a held tool's
+  offset — but the second run parks the tool the first one fetched, re-levels, re-meshes and
+  draws a second prime line on top of the first. Check the sliced file:
+  <code>PRINT_START</code> should appear exactly once.</p>
 </div>
 
 <div class="callout warn">
@@ -453,12 +448,16 @@ temperature and primed. The template is handed the tool the change is about
   <li><strong>The first change under load</strong> — stand next to it, hand on the stop. The tool
       is heavy and hot now; a dock position that was fine cold can bind.</li>
   <li><strong>First layer of each tool</strong> — if tool 2's first layer differs from tool 1's,
-      that is <code>gcode_offset_z</code>, not a flow problem. Trim live with
-      <code>SET_GCODE_OFFSET Z_ADJUST=…</code> and fold the value into the config afterwards
-      (live adjustments are RAM only).</li>
+      that is its Z offset, not a flow problem: re-measure that tool
+      (<code>VORTAC_OFFSET_CAL TOOL=&lt;name&gt; SAVE=1</code>, or
+      <a href="print-calibration.html#z-procedure">by hand</a>). If <em>every</em> tool is off by
+      the same amount, babystep with <code>SET_GCODE_OFFSET Z_ADJUST=…</code> and fold it with
+      <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> while the tool is still printing (live
+      adjustments are RAM only) — see
+      <a href="print-calibration.html#offset-cal-steps">First measurement and K</a>.</li>
   <li><strong>Registration between tools</strong> — colour boundaries or a two-tool alignment
       pattern reveal XY offset error. Fix in
-      <a href="print-calibration.html#tool-xy-offsets">gcode_offset_x/y</a>.</li>
+      <a href="print-calibration.html#tool-xy-offsets">nozzle_offset_x/y</a>.</li>
   <li><strong>Ooze and stringing at changes</strong> — retraction and purge, not a toolchanger
       problem, but it looks like one.</li>
   <li><strong>Repeatability over height</strong> — errors that grow with Z point at the gantry

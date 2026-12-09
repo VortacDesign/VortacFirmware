@@ -55,7 +55,7 @@ and ARGB-based dock detection.</p>
   <a class="card" href="modules.html">
     <span class="card-icon">⚙️</span>
     <span class="card-title">Module Reference</span>
-    <span class="card-desc">Internals of the four Klipper extras and their config options.</span>
+    <span class="card-desc">Internals of the Klipper extras and their config options.</span>
   </a>
   <a class="card" href="gcode.html">
     <span class="card-icon">⌨️</span>
@@ -149,7 +149,7 @@ docks keep it on so the sense logic stays valid.</p>
       grabber stepper in a closed loop.</li>
   <li><strong><a href="modules.html#vortac-tool">vortac_tool</a></strong> — one logical
       <code>[vortac_tool &lt;name&gt;]</code> section per tool (injected from the PCB template by
-      <code>include_with</code>): sense pins, G-code offsets, saved dock positions,
+      <code>include_with</code>): sense pins, nozzle offsets, saved dock positions,
       activate/deactivate hooks.</li>
   <li><strong><a href="modules.html#vortac-qgl-state">vortac_qgl_state</a></strong> — toggles the
       four-Z gantry between <em>frame-flat</em> (dock geometry valid) and <em>bed-flat</em>
@@ -158,6 +158,8 @@ docks keep it on so the sense logic stays valid.</p>
       print each have their own frame.</li>
   <li><strong><a href="modules.html#include-with">include_with</a></strong> — instantiates one
       shared toolboard PCB template N times under remapped MCU namespaces.</li>
+  <li><strong><a href="modules.html#vortac-offset-cal">vortac_offset_cal</a></strong> — optional:
+      measures every tool's Z offset against a fixed contact sensor (Sexbolt).</li>
 </ul>
 
 <h2 id="quick-start">Quick start</h2>

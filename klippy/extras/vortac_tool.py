@@ -1,7 +1,8 @@
 # vortac_tool.py — per-tool config sections for the Vortac toolchanger
 #
 # Each [vortac_tool <name>] block describes ONE logical tool: its target MCU
-# namespace, gcode offsets, sense pins, and per-dock hooked/engage positions.
+# namespace, nozzle offsets (relative to the probe), sense pins, and per-dock
+# hooked/engage positions.
 # Normally the section is INJECTED by include_with from the MCU template
 # ([vortac_tool TN] placeholder -> [vortac_tool miniGrey]) with tool_index,
 # mcu_name, canbus_uuid and extruder_name auto-filled; a statically written
@@ -33,6 +34,16 @@ import re
 def _trailing_int(name):
     m = re.search(r'(\d+)$', name)
     return int(m.group(1)) if m else None
+
+
+def _probe_xy_offset(config):
+    """[probe] x/y_offset, read from the config so tool and probe load order
+    does not matter."""
+    if not config.has_section('probe'):
+        return 0.0, 0.0
+    probe = config.getsection('probe')
+    return (probe.getfloat('x_offset', 0.0),
+            probe.getfloat('y_offset', 0.0))
 
 
 def _parse_dock_positions(config):
@@ -130,10 +141,45 @@ class VortacTool:
         self.grab_sense_state = None
         self.sense_state_time = None
 
-        # GCode offsets (applied by manager when this tool is loaded)
-        self.gcode_offset_x = config.getfloat('gcode_offset_x', 0.0)
-        self.gcode_offset_y = config.getfloat('gcode_offset_y', 0.0)
-        self.gcode_offset_z = config.getfloat('gcode_offset_z', 0.0)
+        # Nozzle offsets: distance from the PROBE to this nozzle, probe minus
+        # nozzle (seen from above: nozzle in front of the probe -> +Y, left
+        # of it -> +X; tip below the probe trigger height -> +Z). That is
+        # what CAD or a sensor measures. Required for a usable tool: 0/0/0
+        # would put the nozzle where the probe is, i.e. mm into the bed.
+        #
+        # The gcode offset the manager applies when the tool is loaded is
+        # the distance from the kinematic reference point instead (the
+        # reference point is the probe minus [probe] x/y_offset):
+        #   gcode_offset = nozzle_offset - [probe] offset
+        # (Z: [probe] z_offset is 0, checked by vortac_manager.)
+        for axis in 'xyz':
+            if config.get(f'gcode_offset_{axis}', None) is not None:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: gcode_offset_{axis} is no "
+                    f"longer supported. Offsets are now relative to the "
+                    f"probe: rename to nozzle_offset_x/y/z and convert once "
+                    f"(x + [probe] x_offset, y + [probe] y_offset, z - the "
+                    f"old [probe] z_offset). See DOCS/print-calibration.html"
+                    f"#migration.")
+        def offset(axis):
+            # No default for a usable tool -> Klipper reports it as missing.
+            # A ghost (calibration-only autosave section) needs none.
+            key = f'nozzle_offset_{axis}'
+            if self.available:
+                return config.getfloat(key)
+            return config.getfloat(key, 0.0)
+        self.nozzle_offset_x = offset('x')
+        self.nozzle_offset_y = offset('y')
+        probe_x, probe_y = _probe_xy_offset(config)
+        self.gcode_offset_x = self.nozzle_offset_x - probe_x
+        self.gcode_offset_y = self.nozzle_offset_y - probe_y
+        self.gcode_offset_z = offset('z')
+        # A sensor measurement (vortac_offset_cal) wins over the rough value.
+        # Lives in the SAVE_CONFIG block only — no template provides it, so
+        # include_with never overwrites it.
+        self.measured_offset_z = config.getfloat('measured_offset_z', None)
+        if self.measured_offset_z is not None:
+            self.gcode_offset_z = self.measured_offset_z
 
         # Per-dock hooked/engage positions: params_<dock>_x|y|z
         self.dock_positions = _parse_dock_positions(config)
@@ -204,6 +250,15 @@ class VortacTool:
         self.dock_positions.setdefault(dock_name, {}).update(
             {'x': float(x), 'y': float(y), 'z': float(z)})
 
+    def set_measured_offset_z(self, value):
+        """Persist a measured Z offset (user runs SAVE_CONFIG). Only call
+        through vortac_manager.set_tool_offset_z, which keeps the live gcode
+        offset consistent."""
+        self.printer.lookup_object('configfile').set(
+            self.name, 'measured_offset_z', f'{value:.4f}')
+        self.measured_offset_z = value
+        self.gcode_offset_z = value
+
     # --------------------------------------------------------------------
     # Status (for Mainsail/Fluidd dashboards and templates)
     # --------------------------------------------------------------------
@@ -218,9 +273,12 @@ class VortacTool:
             'display_name': self.display_name,
             'available': self.available,
             'home_dock': self.home_dock,
+            'nozzle_offset_x': self.nozzle_offset_x,
+            'nozzle_offset_y': self.nozzle_offset_y,
             'gcode_offset_x': self.gcode_offset_x,
             'gcode_offset_y': self.gcode_offset_y,
             'gcode_offset_z': self.gcode_offset_z,
+            'measured_offset_z': self.measured_offset_z,
             # Whether this tool overrides the manager's shared hooks
             'has_activate_gcode': self.tool_activate_gcode is not None,
             'has_deactivate_gcode': self.tool_deactivate_gcode is not None,

@@ -29,6 +29,7 @@ per-tool overrides, and the gantry/probing workflow.</p>
     │   └── tool0.example.cfg    template: static [mcu &lt;name&gt;] + PCB-template
     │                            include (real tools/*.cfg gitignored)
     └── tools.example.cfg        template: per-tool includes + [vortac_manager]
+                                 (+ optional [vortac_offset_cal] sensor)
                                  (real tools.cfg gitignored)</code></pre>
 <p>Files under <code>vortac_configs/</code> are bind-mounted into
 <code>~/printer_data/config/vortac_configs/</code> by <code>install.sh</code> and reload after
@@ -160,6 +161,12 @@ per-tool overrides, and the gantry/probing workflow.</p>
     <span class="check-sub">Under <code>[mcu myTool]</code>. The tool's dock is established at
     runtime by <code>VORTAC_DETECT</code> — nothing to configure.</span></span>
   </label>
+  <label class="check"><input type="checkbox" data-ck="offsets">
+    <span class="check-text"><span class="check-title">Set rough nozzle offsets</span>
+    <span class="check-sub"><code>vortac_tool TN.nozzle_offset_x/y/z</code> in the tool file's
+    <code>overrides:</code> (probe minus nozzle, from CAD) — required, Klipper refuses to start
+    without them. See <a href="print-calibration.html#tool-offsets">Per-tool offsets</a>.</span></span>
+  </label>
   <label class="check"><input type="checkbox" data-ck="include">
     <span class="check-text"><span class="check-title">Register the tool</span>
     <span class="check-sub">Add <code>[include tools/myTool.cfg]</code> to <code>tools.cfg</code> —
@@ -180,6 +187,12 @@ per-tool overrides, and the gantry/probing workflow.</p>
   <label class="check"><input type="checkbox" data-ck="dockcal">
     <span class="check-text"><span class="check-title">Calibrate the dock position, then SAVE_CONFIG</span>
     <span class="check-sub">See <a href="calibration.html#dock-positions">Calibration → Dock positions</a>.</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="measurez">
+    <span class="check-text"><span class="check-title">Measure its Z offset, then SAVE_CONFIG</span>
+    <span class="check-sub"><code>VORTAC_OFFSET_CAL TOOL=myTool SAVE=1</code> (cold, homed, QGL) — see
+    <a href="print-calibration.html#offset-cal">Measuring Z with the sensor</a>; without a sensor,
+    <a href="print-calibration.html#z-procedure">by hand</a>.</span></span>
   </label>
 </div>
 
@@ -316,9 +329,14 @@ T0                   # manager: FLAT -> fetch -> TILT, applies offsets
       <code>ACTIVATE_EXTRUDER</code> with the tool's injected <code>extruder_name</code> on every
       tool change — no per-tool <code>tool_activate_gcode</code> needed for that.</li>
   <li><strong>FLAT / TILT</strong> of the gantry around dock approach is automatic.</li>
-  <li><strong>Per-tool offsets</strong> → <code>gcode_offset_x/y/z</code> on
-      <code>[vortac_tool &lt;name&gt;]</code>; the manager applies them via
-      <code>SET_GCODE_OFFSET</code> on every tool change.</li>
+  <li><strong>Per-tool offsets</strong> → <code>nozzle_offset_x/y/z</code> on
+      <code>[vortac_tool &lt;name&gt;]</code>, the nozzle position relative to the probe; the
+      manager applies <code>nozzle_offset &minus; [probe] x/y_offset</code> via
+      <code>SET_GCODE_OFFSET</code> on every tool change and moves the bed mesh lookup along
+      (<code>BED_MESH_OFFSET</code>). Rough values go into each tool's <code>overrides:</code>;
+      the Z offset is then measured with <code>VORTAC_OFFSET_CAL</code> against an optional
+      <code>[vortac_offset_cal &lt;name&gt;]</code> sensor (see
+      <a href="print-calibration.html#offset-cal">Print Calibration</a>).</li>
 </ul>
 
 <div class="page-nav" data-auto></div>

@@ -123,6 +123,15 @@ chips before extras run.</p>
       <code>tool_index=None</code>, <code>available=False</code>, calibration preserved until the
       tool file returns. A genuinely sense-pin-less tool (degraded blind-unhook mode) must set
       <code>available: True</code> explicitly.</li>
+  <li><strong>Nozzle offsets:</strong> <code>nozzle_offset_x/y/z</code> &mdash; the nozzle
+      position relative to the probe (probe minus nozzle), required for every available tool,
+      set via include_with overrides. The old <code>gcode_offset_*</code> keys are refused with
+      the conversion rule, so an unconverted tool file stops klippy instead of crashing the
+      nozzle. A <code>measured_offset_z</code> (SAVE_CONFIG block, written by
+      <a href="#vortac-offset-cal">vortac_offset_cal</a>) wins over the rough Z. Ghost sections
+      need no offsets (they default to 0). Exposed in the status as
+      <code>nozzle_offset_x/y</code>, the effective <code>gcode_offset_x/y/z</code> and
+      <code>measured_offset_z</code> (<code>None</code> until measured).</li>
   <li><strong>Per-dock storage:</strong> <code>params_&lt;dock&gt;_&lt;x|y|z&gt;</code>
       (persisted via <code>configfile.set</code> + SAVE_CONFIG; keyed by tool NAME, so calibration
       survives renumbering). Manager-facing API: <code>get_dock_pos(dock, axis)</code>,
@@ -192,6 +201,7 @@ catches the detectable leftovers.</p>
 → restore bed mesh
 → ACTIVATE_EXTRUDER EXTRUDER=&lt;extruder_name&gt; (automatic)
 → SET_GCODE_OFFSET (per-tool offsets + captured live adjustment)
+→ BED_MESH_OFFSET (automatic: mesh lookup follows the nozzle)
 → tool_activate_gcode</code></pre>
 
 <div class="callout">
@@ -206,8 +216,9 @@ catches the detectable leftovers.</p>
   anyway); it is restored right after <code>VORTAC_GANTRY_TILT</code>, jump-free. The <em>live adjustment</em> — whatever the offset carried
   beyond the leaving tool's configured values (i.e. babystepping) — is captured and re-applied
   on top of the target tool's offsets after the change, so a first-layer tweak survives a
-  multi-tool print. If a change aborts mid-motion the offsets stay zeroed — the safe state for
-  manual recovery. The manager tracks whether the held tool's offsets are actually active
+  multi-tool print. If a change aborts mid-motion the offsets stay zeroed &mdash; with Z0 at the
+  probe trigger that leaves a held nozzle its whole Z offset <em>below</em> Z0, so re-issue
+  <code>T&lt;n&gt;</code> for the held tool before going near the bed. The manager tracks whether the held tool's offsets are actually active
   (<code>offsets_applied</code>): after an abort the next change treats the whole remaining
   offset as live adjustment instead of mis-subtracting config values, re-issuing
   <code>T&lt;n&gt;</code> for the already-held tool re-applies its offsets, and
@@ -224,6 +235,55 @@ a tool is held (logical <code>current_tool</code> OR any tool's <code>grab_sense
 grabbed). Reason: the probe touch point sits above the nozzle tip when a tool is grabbed, so the
 nozzle would hit the bed before the probe triggers. Park the tool
 (<code>VORTAC_UNLOAD</code>) before probing.</p>
+
+<h3 id="probe-z-check">Offset model and probe z_offset check</h3>
+<p>Every tool's <code>nozzle_offset_x/y/z</code> is its nozzle position relative to the probe;
+<code>[probe] x/y_offset</code> is the probe relative to the kinematic reference point the
+endstops position (a machine constant). The tool reads the probe offset from the config and
+derives its gcode offset as <code>nozzle_offset &minus; [probe] offset</code> (XY), shown in the
+status as <code>gcode_offset_x/y</code> (see <a href="print-calibration.html#z-reference">Print
+Calibration → Reference point, probe and tools</a>). Z is relative to the probe trigger: a probe
+<code>z_offset</code> would count the nozzle-to-probe height twice, so at
+<code>klippy:connect</code> the manager raises a config error unless it is 0.
+<code>PROBE_CALIBRATE</code>, which would write a probe <code>z_offset</code>, is disabled
+with a pointer to <a href="#vortac-offset-cal"><code>VORTAC_OFFSET_CAL</code></a>.
+<code>Z_OFFSET_APPLY_PROBE</code> and <code>Z_OFFSET_APPLY_ENDSTOP</code> &mdash; what the
+"save Z offset" buttons of Mainsail and KlipperScreen send &mdash; are redirected to
+<code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>: the babystep goes into K instead of the probe
+<code>z_offset</code> or <code>position_endstop</code> (the latter would be cancelled by the
+next absolute mesh anyway, and conflicts with an included value on <code>SAVE_CONFIG</code>).
+Without a <code>[vortac_offset_cal]</code> section they refuse.</p>
+
+<h3 id="mesh-lookup">Mesh lookup under the nozzle</h3>
+<p>The bed mesh is indexed by bed position (where the probe touched) and looked up at the
+toolhead position, but the held tool's nozzle sits at toolhead minus G-code offset. The mesh
+lookup offset (what <code>BED_MESH_OFFSET X= Y=</code> sets) therefore has to equal the negated XY G-code offset at all times. The manager sets it on every mesh that
+gets installed &mdash; calibrated, loaded, or handed back after dock motion (it hooks
+<code>bed_mesh.set_mesh</code>; a new mesh starts at 0) &mdash; and after every
+<code>SET_GCODE_OFFSET</code> and <code>RESTORE_GCODE_STATE</code>, the only ways the tool change,
+the dock frame and hand-set offsets change the offset. <code>VORTAC_STATUS</code> shows the live
+value as <em>Mesh lookup</em>.</p>
+
+<h3 id="offset-guard">Offset guard</h3>
+<p>Relative to the probe trigger the held tool's Z offset is several millimetres, so losing it is a bed
+crash rather than a slightly squashed first layer. Two rules follow:</p>
+<ul>
+  <li>As soon as a held tool is established &mdash; detected at startup or by
+      <code>VORTAC_DETECT</code>, or declared with <code>VORTAC_SET_CURRENT_TOOL</code> &mdash; its
+      offsets are applied (not in the dock frame; the next <code>T&lt;n&gt;</code> does it
+      there).</li>
+  <li>A <code>SET_GCODE_OFFSET</code> or <code>RESTORE_GCODE_STATE</code> that would drop the Z
+      offset more than 1&nbsp;mm below the held tool's own is refused before it runs (2.5&nbsp;mm
+      for a measured tool while an offset sensor's K is still untuned, so the first babystep can come down from the
+      deliberately high start). The dock
+      frame zeroes the offset on purpose and is exempt.</li>
+  <li>When the held tool is forgotten without a tool change (<code>VORTAC_DETECT</code> finds
+      the carriage empty, or <code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code>), its own offsets are
+      taken out of the live offset and only the babystep stays &mdash; otherwise the next pickup
+      would carry the old tool's several-mm offset along as a "babystep".</li>
+</ul>
+<p>A tool change that aborts mid-motion still leaves the offsets zeroed for manual recovery;
+re-issue <code>T&lt;n&gt;</code> for the held tool before going near the bed.</p>
 
 <h3 id="dock-motion-options">Dock motion options</h3>
 <p>All of the dock routine's geometry, feedrates and check parameters are
@@ -556,8 +616,9 @@ for printing.</p>
         zeroed on FLAT, <em>added back on top of whatever is live</em> on TILT — an
         offset that is taken out of the way always comes back, and babystepping done
         inside the dock frame survives too.</li>
-    <li><strong>Probe <code>z_offset</code></strong> is <em>not</em> part of this: it is
-        not a move transform, it only applies while probing. Nothing to switch.</li>
+    <li><strong>Probe offsets</strong> are <em>not</em> part of this: XY is a machine
+        constant, <code>z_offset</code> is 0 (<a href="#probe-z-check">probe z_offset
+        check</a>). Nothing to switch.</li>
   </ul>
   <p>This makes the toggle a complete frame switch for manual use as well — dock teaching
   right after a hand-triggered <code>VORTAC_GANTRY_FLAT</code> records clean kinematic
@@ -595,6 +656,79 @@ change that aborts between the two still re-applies it on the next attempt.</p>
       <code>manages_frame</code> are exported alongside <code>state</code> /
       <code>stored_deltas</code>; <code>VORTAC_QGL_STATUS</code> prints all of it.</li>
 </ul>
+
+<h2 id="vortac-offset-cal">vortac_offset_cal — [vortac_offset_cal &lt;name&gt;]</h2>
+<p>Measures tool Z offsets against a fixed contact sensor (first: a Sexbolt switch). One section
+per sensor; the first one is the default, others are picked with <code>SENSOR=&lt;name&gt;</code>.
+Setup, procedure and every error message: <a href="print-calibration.html#offset-cal">Print
+Calibration &rarr; Measuring Z with the sensor</a>.</p>
+<ul>
+  <li><strong>Principle:</strong> <code>P</code> = probe trigger on the sensor head (empty
+      carriage), <code>N</code> = nozzle trigger on the sensor switch, Z offset
+      <code>= N &minus; P + K</code>. <code>K</code> = <code>trigger_compensation</code>, set by
+      folding a babystep, stored in the SAVE_CONFIG block only. P is measured once per run and
+      not stored, so P and N always come from the same run.</li>
+  <li><strong>Mechanic:</strong> the switch is an MCU endstop on all Z steppers (also listed by
+      <code>QUERY_ENDSTOPS</code> as <code>vortac_&lt;name&gt;</code>); P uses the probe's own
+      MCU endstop directly. Both go through the homing module's <code>probing_move</code>, in raw
+      toolhead coordinates (<code>toolhead.manual_move</code>), so mesh and G-code offset take no
+      part. Going direct skips the probe's activate/deactivate G-code &mdash; fine for the fixed
+      carriage probe, not for a deployable one. No probe session is opened, so the probe guard
+      (<code>_ensure_no_tool_for_probing</code>) is called explicitly before P.</li>
+  <li><strong>Motion:</strong> up to <code>safe_z</code> if lower, XY travel, down to
+      <code>safe_z</code>, then an armed descent at <code>speed</code> to the bottom of the search
+      window (<code>expected &plusmn; search_range</code>; a trigger above the window is an
+      error), then <code>samples</code> slow touches at <code>probe_speed</code> with
+      <code>retract_dist</code> lifts at <code>lift_speed</code>. Median result; spread above
+      <code>sample_tolerance</code> is an error. Expected height: probe <code>position</code> Z;
+      nozzle <code>P + Z offset &minus; K</code> (K only for measured tools &mdash; a CAD <code>nozzle_offset_z</code> carries none), at <code>position</code> X/Y +
+      <code>nozzle_offset_x/y</code>. Right after P the <code>safe_z</code> rule is checked again
+      with the real P for every requested tool.</li>
+  <li><strong>Tool handling:</strong> parks a held tool, measures P, picks every requested tool
+      cold (<code>cold_pickup</code> on the manager: no heat, no prime, no activate hook; a
+      pending park retract stays recorded for the next normal pickup) and, on success, restores
+      the carriage it started with (a held tool that was itself measured stays cold; an
+      unmeasured one gets a normal pickup). Results are reported and applied <em>before</em> that
+      restore. On an error at the sensor it lifts to <code>safe_z</code>; an error in a tool change
+      is left to the manager (no blind lift with a tool half-hooked). No offset changes on
+      error. <code>TOOL=ALL</code> = every available tool in <code>tool_index</code> order;
+      no <code>TOOL</code> = the held tool. Refuses while printing, unhomed, without QGL (or in
+      the dock frame), or with a measured tool heating or above 50&nbsp;°C. Results are applied
+      through the manager's <code>set_tool_offset_z</code> (writes
+      <code>measured_offset_z</code>), which keeps the live offset of a held tool in step.</li>
+  <li><strong>Babystep fold</strong> (<code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>): needs a held,
+      measured tool (<code>measured_offset_z</code> set) in the print frame with its offsets
+      applied. <code>b</code> = live Z offset &minus; the
+      held tool's Z offset; refused above &plusmn;1&nbsp;mm (&plusmn;2.5&nbsp;mm while K is untuned). <code>K += b</code>, and the Z offset of every
+      tool that has a <code>measured_offset_z</code> <code>+= b</code> &mdash; disabled (ghost) tools
+      included, so they come back consistent. Unmeasured tools
+      keep their rough <code>nozzle_offset_z</code>. The held tool's live offset already
+      contains <code>b</code> and stays as it is.</li>
+  <li><strong>Checks at startup:</strong> <code>safe_z &gt; position Z + search_range</code> (config
+      load); then at <code>klippy:connect</code>: <code>[vortac_manager]</code> present, probe and
+      sensor endstops usable (have Z steppers), <code>position</code> X/Y and every available
+      tool's <code>position + nozzle_offset_x/y</code> inside the X/Y limits,
+      <code>position Z &minus; search_range</code> not below the Z minimum, every tool's window top
+      (<code>position Z + Z offset &minus; K + search_range</code>, K only for measured tools) below <code>safe_z</code>, and
+      <code>safe_z</code> not above the Z maximum. Any failure is a config error.</li>
+</ul>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>pin</code></td><td>required</td><td>sensor switch pin (endstop syntax: <code>^</code> pull-up, <code>!</code> invert)</td></tr>
+<tr><td><code>axes</code></td><td><code>z</code></td><td>what the sensor measures; only <code>z</code> so far</td></tr>
+<tr><td><code>position</code></td><td>required</td><td>X, Y: machine (toolhead) coordinates with no tool held and the probe exactly over the sensor centre; Z: the rough height the probe triggers at on it. Each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code></td></tr>
+<tr><td><code>safe_z</code></td><td>required</td><td>travel height to and above the sensor; must lie above every search window (see startup checks)</td></tr>
+<tr><td><code>search_range</code></td><td><code>2.0</code></td><td>trigger window &plusmn; around the expected height (mm, &gt; 0)</td></tr>
+<tr><td><code>speed</code> / <code>probe_speed</code></td><td><code>5</code> / <code>1</code></td><td>armed fast descent / slow sample touches (mm/s)</td></tr>
+<tr><td><code>travel_speed</code> / <code>lift_speed</code></td><td><code>150</code> / <code>10</code></td><td>travel to and above the sensor (Z clamped to <code>max_z_velocity</code>) / short retracts between samples (mm/s)</td></tr>
+<tr><td><code>retract_dist</code></td><td><code>1.0</code></td><td>lift between samples (mm)</td></tr>
+<tr><td><code>samples</code> / <code>sample_tolerance</code></td><td><code>3</code> / <code>0.02</code></td><td>touches per measurement (&ge; 1, median used) / allowed spread (mm)</td></tr>
+<tr><td><code>trigger_compensation</code></td><td><code>2.0</code> until tuned</td><td>K &mdash; SAVE_CONFIG block only, never in the file. Untuned it is a built-in 2.0&nbsp;mm (first layer high, never in the bed); the first fold sets it. The search window leaves K out for tools never measured &mdash; their CAD <code>nozzle_offset_z</code> carries none.</td></tr>
+</tbody>
+</table>
+</div>
 
 <h2 id="include-with">include_with — [include_with &lt;namespace&gt; &lt;filename&gt;]</h2>
 <p>Loads one Klipper template under a remapped MCU namespace; auto-renames sections per
@@ -670,16 +804,23 @@ behavior (rename table, overrides, skip lists, pretty names) is documented in
                         toolboard sections (incl. [vortac_tool &lt;name&gt;])
   [vortac_manager]    → register VORTAC_LOAD/UNLOAD/STATUS/DOCK_SAVE_POS;
                         defer rest to klippy:connect
+  [vortac_offset_cal &lt;name&gt;] → register the sensor endstop (QUERY_ENDSTOPS)
+                        and VORTAC_OFFSET_CAL / _SAVE_BABYSTEP
 
 klippy:ready    → vortac_qgl_state hooks QGL.adjust_steppers + QUAD_GANTRY_LEVEL
 klippy:connect  → vortac_manager finds tools/grabber/qgl, validates identities,
-                  registers T&lt;index&gt; commands</code></pre>
+                  checks [probe] z_offset = 0, installs probe guard, offset
+                  guard and mesh-lookup hooks, registers T&lt;index&gt; commands
+                → vortac_offset_cal checks endstops and that probe and every
+                  nozzle can reach the sensor</code></pre>
 <p>Hard dependencies:</p>
 <ul>
   <li><code>vortac_manager</code> requires <code>[vortac_grabber]</code>.</li>
   <li>Each active tool requires a static <code>[mcu &lt;name&gt;]</code> section before
       <code>[include_with]</code>.</li>
   <li><code>vortac_qgl_state</code> requires <code>[quad_gantry_level]</code> to be defined.</li>
+  <li><code>vortac_offset_cal</code> requires <code>[vortac_manager]</code> and a fixed
+      <code>[probe]</code>.</li>
 </ul>
 
 <div class="page-nav" data-auto></div>

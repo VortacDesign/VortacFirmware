@@ -44,8 +44,8 @@ requires <strong>no tool held</strong> — the manager enforces that (see
   <text class="dsub"   x="275" y="74" text-anchor="middle">no tool held</text>
 
   <rect class="dbox" x="380" y="30" width="170" height="58"/>
-  <text class="dlabel" x="465" y="54" text-anchor="middle">3 — Z reference</text>
-  <text class="dsub"   x="465" y="74" text-anchor="middle">probe z_offset</text>
+  <text class="dlabel" x="465" y="54" text-anchor="middle">3 — Reference</text>
+  <text class="dsub"   x="465" y="74" text-anchor="middle">endstops + probe offset</text>
 
   <rect class="dbox" x="580" y="30" width="160" height="58"/>
   <text class="dlabel" x="660" y="54" text-anchor="middle">4 — Tool offsets</text>
@@ -82,16 +82,16 @@ requires <strong>no tool held</strong> — the manager enforces that (see
     <span class="check-sub">No tool held; within <code>retry_tolerance</code> in a few retries.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="zref">
-    <span class="check-text"><span class="check-title">Z reference established</span>
-    <span class="check-sub">Probe <code>z_offset</code> set so Z0 is the bed for the reference tool.</span></span>
+    <span class="check-text"><span class="check-title">Reference point and probe offset</span>
+    <span class="check-sub">Endstops tuned, <code>[probe]</code> x/y offset measured, <code>z_offset: 0</code> and none left in the <code>SAVE_CONFIG</code> block.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="toolz">
     <span class="check-text"><span class="check-title">Per-tool Z offsets</span>
-    <span class="check-sub"><code>gcode_offset_z</code> for every tool except the reference tool.</span></span>
+    <span class="check-sub">Rough <code>nozzle_offset_z</code> for every tool, then measured with the sensor (<code>VORTAC_OFFSET_CAL TOOL=ALL SAVE=1</code>, K set on the first print) or by hand.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="toolxy">
     <span class="check-text"><span class="check-title">Per-tool XY offsets</span>
-    <span class="check-sub"><code>gcode_offset_x/y</code> from a two-tool test print.</span></span>
+    <span class="check-sub"><code>nozzle_offset_x/y</code> from a two-tool test print.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="mesh">
     <span class="check-text"><span class="check-title">Bed mesh profile saved</span>
@@ -134,17 +134,17 @@ calibrated in.</p>
 G28
 QUAD_GANTRY_LEVEL
 VORTAC_QGL_STATUS      # should now report tilted, with four stored deltas</code></pre>
-<p>The tracked configuration in <code>mcu/octopus.cfg</code>:</p>
+<p>The tracked configuration in <code>mcu/kraken.cfg</code>:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Option</th><th>Value</th><th>What to check</th></tr></thead>
 <tbody>
-<tr><td><code>gantry_corners</code></td><td><code>-60,-40.8</code> / <code>360,329.4</code></td><td>Must match where the Z belts actually pull on <em>your</em> frame — wrong corners make QGL converge slowly or not at all.</td></tr>
-<tr><td><code>points</code></td><td><code>30,0</code> · <code>30,220</code> · <code>270,220</code> · <code>270,0</code></td><td>Nozzle coordinates. The probe sits <code>y_offset: 33.8</code> behind the nozzle, so every point must stay reachable once that offset is added.</td></tr>
+<tr><td><code>gantry_corners</code></td><td><code>-55,-23</code> / <code>362,343.5</code></td><td>Must match where the Z belts actually pull on <em>your</em> frame — wrong corners make QGL converge slowly or not at all.</td></tr>
+<tr><td><code>points</code></td><td><code>30,0</code> · <code>30,220</code> · <code>270,220</code> · <code>270,0</code></td><td>Toolhead (reference point) coordinates. The probe touches down at point + <code>[probe] x/y_offset</code> — every touch point must lie on the bed.</td></tr>
 <tr><td><code>retry_tolerance</code></td><td><code>0.02</code></td><td>Tight but realistic for this gantry. If it never gets there, look at mechanics, not at the number.</td></tr>
-<tr><td><code>retries</code></td><td><code>5</code></td><td>Should typically converge in 2–3.</td></tr>
+<tr><td><code>retries</code></td><td><code>8</code></td><td>Should typically converge in 2–3.</td></tr>
 <tr><td><code>max_adjust</code></td><td><code>10</code></td><td>Safety limit. Hitting it means the gantry is badly out or a Z motor is mis-wired.</td></tr>
-<tr><td><code>horizontal_move_z</code></td><td><code>5</code></td><td>Travel height between probe points.</td></tr>
+<tr><td><code>horizontal_move_z</code></td><td><code>6</code></td><td>Travel height between probe points.</td></tr>
 </tbody>
 </table>
 </div>
@@ -183,72 +183,99 @@ VORTAC_QGL_STATUS      # should now report tilted, with four stored deltas</code
   </div>
 </details>
 
-<h2 id="z-reference">3 — The Z reference (probe z_offset)</h2>
+<h2 id="z-reference">3 — Reference point, probe and tools</h2>
 <p>The probe is mounted on the <strong>carriage</strong>, not on the tool
-(<code>[probe]</code> in <code>mcu/vortac.cfg</code>: <code>pin: vortac:PA6</code>,
-<code>x_offset: 0</code>, <code>y_offset: 33.8</code>). That has two consequences:</p>
+(<code>[probe]</code> in <code>mcu/vortac.cfg</code>, <code>pin: vortac:PA6</code>), so probing
+works with the carriage empty — which is why the manager insists on it. Three things describe
+where everything is:</p>
 <ul>
-  <li>Probing works with the carriage empty — which is why the manager insists on it.</li>
-  <li>The probe measures the bed relative to the <em>carriage</em>. Turning that into "Z0 = bed
-      surface for the nozzle" is what <code>z_offset</code> plus the per-tool
-      <code>gcode_offset_z</code> do.</li>
+  <li><strong>The reference point</strong> is what the X/Y endstops position: Klipper's toolhead
+      coordinates are its position on the bed. The endstops are tuned so the probe gets as close
+      to the <em>front-left bed corner</em> as it can.</li>
+  <li><strong><code>[probe] x_offset</code> / <code>y_offset</code></strong> is whatever the probe
+      still lacks: where the probe sits relative to the reference point (positive = behind / right
+      of it). A machine constant &mdash; it has nothing to do with the tools.</li>
+  <li><strong>Every tool's <code>nozzle_offset_x/y/z</code></strong> is the distance from the
+      <em>probe</em> to its nozzle, probe minus nozzle &mdash; exactly what CAD or a sensor
+      measures. Seen from above: nozzle in front of the probe &rarr; positive Y, left of it &rarr;
+      positive X, right of it &rarr; negative X; nozzle tip below the probe trigger height &rarr;
+      positive Z. One value per axis and tool, no reference tool, so mixed tools (different
+      extruders and hotends) each carry their own complete offset.</li>
+</ul>
+<p>The manager applies <strong><code>gcode offset = nozzle_offset &minus; [probe] offset</code></strong>
+(XY) on every tool change, so G-code coordinates are nozzle positions on the bed.</p>
+<div class="callout tip">
+  <span class="callout-title">Example</span>
+  <p>The nozzle sits 33&nbsp;mm in front of the probe (<code>nozzle_offset_y: 33</code>). At the
+  front travel limit the probe still stays 20&nbsp;mm behind the bed corner
+  (<code>[probe] y_offset: 20</code>). Gcode offset Y = 33 &minus; 20 = 13: the reference point
+  goes 13&nbsp;mm behind the G-code position, and the nozzle lands exactly on it.</p>
+</div>
+<ul>
+  <li><strong>Z</strong> is relative to the probe trigger: <code>[probe] z_offset</code> is
+      <code>0</code>. The manager checks this at startup and refuses to run otherwise
+      (<a href="modules.html#probe-z-check">probe z_offset check</a>). With the bed mesh absolute
+      (see <a href="#bed-mesh">5 — Bed mesh</a>), <strong>Z0 is where the probe triggers on the
+      plate that is lying on the bed</strong>. The Z endstop height drops out of the first layer
+      entirely, and a different plate is handled by the next mesh.</li>
+  <li><strong>Mesh</strong>: <code>mesh_min/max</code> are the bed positions the probe touches
+      (Klipper subtracts the probe offset to move there). The manager shifts the mesh lookup by the
+      held tool's XY gcode offset (<code>BED_MESH_OFFSET</code>), so every tool reads the mesh
+      under its own nozzle.</li>
 </ul>
 
 <div class="callout warn">
-  <span class="callout-title">PROBE_CALIBRATE is not usable here</span>
-  <p>Klipper's <code>PROBE_CALIBRATE</code> wants you to paper-test the nozzle right after
-  probing — but the nozzle belongs to a tool, and probing with a tool held is refused (and would
-  crash the nozzle). Use the two-measurement procedure below instead.</p>
+  <span class="callout-title">PROBE_CALIBRATE is disabled, the UI "save Z offset" button folds into K</span>
+  <p><code>PROBE_CALIBRATE</code> would write a probe <code>z_offset</code>, which must stay 0, so
+  the manager disables it. Because <code>mcu/vortac.cfg</code> declares <code>z_offset: 0</code>,
+  a value in the <code>SAVE_CONFIG</code> block would be ignored anyway. Tool Z offsets come from
+  <a href="#offset-cal"><code>VORTAC_OFFSET_CAL</code></a>. The save button next to the Z offset
+  in Mainsail / KlipperScreen sends <code>Z_OFFSET_APPLY_PROBE</code> or
+  <code>Z_OFFSET_APPLY_ENDSTOP</code>; both are redirected to
+  <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>, so babystep in the UI, press save, then
+  <code>SAVE_CONFIG</code>. <code>position_endstop</code> is only ever edited by hand.</p>
 </div>
 
-<h3 id="z-procedure">Two-measurement procedure</h3>
-<p>Pick one tool as the <strong>reference tool</strong> (the one whose
-<code>gcode_offset_z</code> stays <code>0</code> — usually T0). Then, on a levelled gantry:</p>
+<h3 id="migration">Migrating a machine from the old offset model</h3>
+<p>Before, the tool offsets were G-code offsets (deviations from a reference nozzle) and the
+probe carried a <code>z_offset</code>. Once:</p>
 <ol>
-  <li>With <strong>no tool</strong>, probe the bed centre and note the trigger Z —
-      <code>PROBE</code> reports it (<code>Result is z=…</code>). Call it
-      <code>Z_probe</code>.</li>
-  <li>Pick up the reference tool (<code>VORTAC_LOAD TOOL=&lt;name&gt;</code>) and jog the nozzle
-      down at the <em>same XY</em> until a sheet of paper just drags. Note that Z as
-      <code>Z_nozzle</code>.</li>
-  <li>The probe offset is the difference: <code>z_offset = Z_probe − Z_nozzle</code>. Enter it
-      under <code>[probe]</code>.</li>
+  <li><strong>Tool files.</strong> Rename <code>gcode_offset_x/y/z</code> to
+      <code>nozzle_offset_x/y/z</code> in every tool's <code>overrides:</code> and convert the
+      values: X <code>+ [probe] x_offset</code>, Y <code>+ [probe] y_offset</code> (with the
+      shipped config: <code>+ 33.8</code>), Z <code>&minus; old z_offset</code>. Klipper refuses to
+      start with the old keys, so no tool can run on unconverted numbers. The new keys are
+      required.</li>
+  <li><strong>Probe.</strong> Keep <code>x_offset</code> / <code>y_offset</code>, set
+      <code>z_offset: 0</code>. Remove the old <code>z_offset</code> from the
+      <code>SAVE_CONFIG</code> block and any <code>Z_OFFSET_APPLY_PROBE</code> macro from
+      <code>printer.cfg</code>. Delete bed mesh profiles saved before the switch; they were probed
+      with the old <code>z_offset</code>.</li>
+  <li><strong>Endstops, QGL points and docks</strong> stay as they are.</li>
+  <li><strong>Then measure</strong> every tool's Z offset (<a href="#offset-cal">with the
+      sensor</a> or <a href="#z-procedure">by hand</a>) before the first print.</li>
 </ol>
-<p>Verify by re-homing, running QGL, then commanding the nozzle to <code>Z0</code> with the
-reference tool: the paper drag should be the same. Fine-tune live with
-<code>SET_GCODE_OFFSET Z_ADJUST=…</code> during a first layer and fold the result into
-<code>z_offset</code> afterwards.</p>
-
-<div class="callout tip">
-  <span class="callout-title">Sign convention</span>
-  <p>Klipper adds the G-code offset to the commanded position, exactly like Z babystepping:
-  <strong>a more positive Z offset raises the nozzle</strong> (thicker first layer), a more
-  negative one lowers it.</p>
-</div>
 
 <h2 id="tool-offsets">4 — Per-tool offsets</h2>
-<p>Each tool carries three numbers on its <code>[vortac_tool]</code> section; the manager applies
-them with <code>SET_GCODE_OFFSET … MOVE=0</code> on every tool change:</p>
-<div class="callout tip">
-  <span class="callout-title">Offsets never move the docks — and babystepping survives</span>
-  <p>During the dock routines of a tool change all G-code offsets are zeroed, so neither these
-  values nor live <code>SET_GCODE_OFFSET</code>/babystep adjustments shift the taught dock
-  positions. Any <em>live</em> adjustment beyond the leaving tool's configured offsets (your
-  first-layer babystep) is carried across the change and re-applied on top of the new tool's
-  offsets — you'll see a <code>carrying live offset adjustment</code> console note when that
-  happens.</p>
-</div>
+<p>Each tool carries three numbers on its <code>[vortac_tool]</code> section, relative to the
+probe (<a href="#z-reference">3</a>); the manager applies them minus the probe XY offset with
+<code>SET_GCODE_OFFSET … MOVE=0</code> on every tool change:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>gcode_offset_x</code></td><td><code>0.0</code></td><td>nozzle X deviation from the reference tool</td></tr>
-<tr><td><code>gcode_offset_y</code></td><td><code>0.0</code></td><td>nozzle Y deviation</td></tr>
-<tr><td><code>gcode_offset_z</code></td><td><code>0.0</code></td><td>nozzle height deviation (positive = nozzle higher)</td></tr>
+<tr><td><code>nozzle_offset_x</code></td><td>required</td><td>probe X minus nozzle X — a nozzle left of the probe is positive, right of it negative</td></tr>
+<tr><td><code>nozzle_offset_y</code></td><td>required</td><td>probe Y minus nozzle Y — a nozzle 33.8&nbsp;mm in front of the probe is <code>+33.8</code></td></tr>
+<tr><td><code>nozzle_offset_z</code></td><td>required</td><td>nozzle height relative to the probe trigger — a nozzle tip below the trigger height is positive. A <code>measured_offset_z</code> from <code>VORTAC_OFFSET_CAL</code> wins over it</td></tr>
 </tbody>
 </table>
 </div>
-
+<div class="callout warn">
+  <span class="callout-title">Required, and never 0/0/0</span>
+  <p><code>0/0/0</code> means "the nozzle is exactly where the probe is" &mdash; mm into the
+  bed. Klipper refuses to start a tool without these three values. Enter rough values from CAD
+  or calipers when you add a tool, then measure Z with the sensor.</p>
+</div>
 <div class="callout">
   <span class="callout-title">Where to write them</span>
   <p>The <code>[vortac_tool]</code> section is <em>injected from the PCB template</em>, so you do
@@ -258,26 +285,395 @@ them with <code>SET_GCODE_OFFSET … MOVE=0</code> on every tool change:</p>
 skip_sections:
   mcu EBBCan
 overrides:
-  vortac_tool TN.gcode_offset_x: -0.30
-  vortac_tool TN.gcode_offset_y:  0.15
-  vortac_tool TN.gcode_offset_z: -0.05</code></pre>
+  vortac_tool TN.nozzle_offset_x: -0.30
+  vortac_tool TN.nozzle_offset_y: 33.95
+  vortac_tool TN.nozzle_offset_z:  2.85</code></pre>
+</div>
+<div class="callout">
+  <span class="callout-title">The Z offset is the whole tool offset now</span>
+  <p>A held tool's G-code Z offset is its full nozzle offset (several mm), so UI offset panels
+  show that number, not just the babystep. An offset change that would drop more than 1&nbsp;mm
+  (2.5&nbsp;mm while K is still untuned) below the tool's own Z offset &mdash; a "clear Z offset" button, a restored state from an empty
+  carriage &mdash; is refused, because it would drive the nozzle into the bed. Babystep with
+  <code>Z_ADJUST</code>, reset with <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code>. As soon
+  as a held tool is detected or declared, its offsets are applied.</p>
+</div>
+<div class="callout tip">
+  <span class="callout-title">Offsets never move the docks — and babystepping survives</span>
+  <p>During the dock routines of a tool change all G-code offsets are zeroed, so neither these
+  values nor live <code>SET_GCODE_OFFSET</code>/babystep adjustments shift the taught dock
+  positions. Any <em>live</em> adjustment beyond the leaving tool's configured offsets (your
+  first-layer babystep) is carried across the change and re-applied on top of the new tool's
+  offsets — you'll see a <code>carrying live offset adjustment</code> console note when that
+  happens.</p>
 </div>
 
-<h3 id="tool-z-offsets">Z offsets between tools</h3>
-<p>Reference tool stays at <code>0</code>. For every other tool: load it, paper-test the nozzle
-at the same XY as in step 3, and enter the difference to the reference tool's touch height. A
-tool that touches <em>later</em> (nozzle sits higher) needs a <strong>negative</strong>
-<code>gcode_offset_z</code>.</p>
-<p>The practical refinement: print a small single-layer patch with each tool, adjust live with
-<code>SET_GCODE_OFFSET Z_ADJUST=…</code> until the first layer matches the reference tool's, and
-copy the accumulated value into the config.</p>
+<h3 id="tool-z-offsets">Z offsets</h3>
+<p>Every tool is measured on its own &mdash; there is no reference tool. Two ways:</p>
+<ul>
+  <li><strong>With the sensor</strong> (recommended): <a href="#offset-cal"><code>VORTAC_OFFSET_CAL</code></a>
+      measures every tool in one run, and the first-layer tuning of one tool reaches every tool
+      through K.</li>
+  <li><strong><a href="#z-procedure">By hand</a></strong> with a sheet of paper, one tool at a
+      time.</li>
+</ul>
+<p>Both start from a rough <code>nozzle_offset_z</code> (CAD or calipers) &mdash; the sensor
+needs it to know where to search, the paper method so that the nozzle starts above the bed.</p>
+<div class="callout tip">
+  <span class="callout-title">Sign convention</span>
+  <p>Klipper adds the G-code offset to the commanded position, exactly like Z babystepping:
+  <strong>a more positive Z offset raises the nozzle</strong> (thicker first layer), a more
+  negative one lowers it.</p>
+</div>
 
-<h3 id="tool-xy-offsets">XY offsets between tools</h3>
-<p>Print a two-tool alignment pattern — e.g. a cross or a set of parallel lines drawn by the
-reference tool, with the same pattern drawn on top by the second tool. Measure the shift, then
-<strong>subtract</strong> it: if T1's lines land 0.3&nbsp;mm too far in +X, set
-<code>gcode_offset_x: -0.30</code>. Repeat until the two patterns coincide; 0.05&nbsp;mm is a
-realistic target.</p>
+<h3 id="offset-cal">Measuring Z with the sensor</h3>
+<p>A fixed contact sensor (a Sexbolt switch) lets the machine measure every tool's Z offset
+itself. The probe and the nozzle both press the same sensor head, and the machine reads the
+toolhead height at the moment a switch fires:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th></th><th>Who presses the sensor</th><th>Which switch is read</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td><code>P</code></td><td>the probe (empty carriage)</td><td>the probe's switch</td><td>toolhead Z = 10.00</td></tr>
+<tr><td><code>N</code></td><td>the tool's nozzle</td><td>the sensor's switch</td><td>toolhead Z = 13.95</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong><code>nozzle Z offset = N &minus; P + K</code></strong>. In the example
+<code>N &minus; P = 3.95</code>: to fire the same head, the toolhead has to stay 3.95&nbsp;mm higher
+for the nozzle than for the probe &mdash; the nozzle hangs about that much below the probe.
+Where the sensor sits does not matter, as long as it does not move between the touches. Bed mesh
+and G-code offset play no part: the measurement runs in raw toolhead coordinates.</p>
+<p>What one <code>VORTAC_OFFSET_CAL</code> run does:</p>
+<ol>
+  <li>Checks: not printing, homed, QGL done, every tool to be measured cold.</li>
+  <li>A held tool is lifted to <code>safe_z</code> and parked, then the carriage is checked
+      empty a second time (logical tool <em>and</em> every <code>grab_sense</code>). P must be
+      measured without a tool: the nozzle hangs several mm below the probe and 33.8&nbsp;mm in
+      front of it, so with the probe over the sensor it would be over the bed and hit it
+      first.</li>
+  <li><strong>P</strong>: the probe goes over the sensor, a fast armed descent finds it, then
+      <code>samples</code> slow touches; the median is P.</li>
+  <li><strong>N</strong>, per tool: the tool is picked up <em>cold</em> (no heat-up, no prime, no
+      <code>tool_activate_gcode</code> &mdash; nothing may ooze onto or wipe the tip), its nozzle
+      goes over the sensor (<code>position</code> + its <code>nozzle_offset_x/y</code>), same
+      touches, median is N.</li>
+  <li>Back to <code>safe_z</code>, the report is printed and, with <code>SAVE=1</code>, the new
+      values are applied &mdash; before the carriage is restored, so a failing tool change cannot
+      lose them. Then the carriage returns to what it started with: empty, or the tool it held
+      (a normal, heated pickup; a tool that was itself measured was cold to begin with and stays
+      cold &mdash; the next <code>T&lt;n&gt;</code> or <code>PRINT_START</code> heats it).</li>
+</ol>
+<p>If a measurement fails, the run stops: the nozzle goes up to <code>safe_z</code>, no offset is
+changed, and the carriage stays as it is (possibly holding the tool that was being measured,
+cold &mdash; <code>T&lt;n&gt;</code> or <code>VORTAC_DETECT</code> to continue). A failing tool
+change is handled by the manager, without an extra lift.</p>
+
+<h4 id="offset-cal-values">What is measured, what is stored</h4>
+<ul>
+  <li><strong><code>position</code> Z</strong> is only the search window for the probe touch: the
+      measurement expects P within <code>position Z &plusmn; search_range</code>. Enter what
+      <code>PROBE</code> shows over the sensor; being a little off changes nothing in the result.</li>
+  <li><strong>P</strong> is measured once per run, always with the empty carriage, and is
+      <em>not</em> stored. <strong>N</strong> is measured once per tool in the same run. Because
+      both come from the same run, anything that moves Klipper's Z zero between runs (a
+      sensorless Z home, a QGL) cancels out.</li>
+  <li><strong>Stored</strong> (<code>SAVE_CONFIG</code> block, written by the commands) are exactly
+      two kinds of values:
+      <ul>
+        <li>each tool's <code>measured_offset_z</code> in its <code>[vortac_tool &lt;name&gt;]</code>
+            section &mdash; it wins over the rough <code>nozzle_offset_z</code> from the tool file.
+            To go back to the file value, delete that line from the <code>SAVE_CONFIG</code>
+            block.</li>
+        <li>the sensor's <code>trigger_compensation</code> (K) in its
+            <code>[vortac_offset_cal &lt;name&gt;]</code> section.</li>
+      </ul></li>
+  <li><strong>Never write either into a config file.</strong> A value written there wins over the
+      saved one at startup (every later measurement would be silently ignored), and
+      <code>SAVE_CONFIG</code> refuses to save over a value that comes from an included file.</li>
+</ul>
+
+<h4 id="offset-cal-k">Trigger travel and K</h4>
+<p>Neither switch fires at the first touch: the spring-loaded probe has to be pushed in a bit, the
+sensor's microswitch has to be pressed a bit, and while the probe presses the sensor, the sensor
+pin may already give way. Nobody needs to know these distances. They are properties of the two
+switches, the same on every run, so they shift <code>N &minus; P</code> by the same amount for
+every tool &mdash; and <strong>K</strong> takes up exactly that amount, together with the
+difference between the hard sensor head and the print plate and your first-layer preference.
+Until it is tuned, K is <strong>2.0&nbsp;mm</strong>: a pin-plunger microswitch has 0.4&ndash;1.5&nbsp;mm
+pretravel and the hot nozzle grows a little, so a measured nozzle reads too low &mdash; the
+untuned start puts the first layer 0.5&ndash;1.6&nbsp;mm <em>too high</em>, never into the bed.
+K is then set once, from a good first layer (<a href="#offset-cal-steps">below</a>).</p>
+<ul>
+  <li><strong>The probe's own travel cancels out</strong>: it is the same when the probe defines
+      Z0 on the bed and when it measures P on the sensor.</li>
+  <li><strong>The sensor decides the sign of the raw error (N &minus; P without K).</strong> The sensor pin
+      giving way under the probe during P makes the result <em>too high</em> (nozzle further from
+      the bed &mdash; safe); the sensor's own switching travel during N makes it <em>too
+      low</em>. Quick check: press the sensor slowly with the probe (jog down in 0.05&nbsp;mm steps,
+      <code>QUERY_ENDSTOPS</code> and <code>QUERY_PROBE</code> after each). If
+      <code>vortac_sexbolt</code> reports TRIGGERED before the probe does, the pin travels past
+      its switch point during P and the raw result errs on the safe side. Otherwise it is too low
+      by up to the sensor's switching travel.</li>
+  <li>Either way the error stays below the untuned K of 2.0&nbsp;mm, so the first print starts
+      high and it does not matter.</li>
+</ul>
+
+<h4 id="offset-cal-prereq">Before every run</h4>
+<ul>
+  <li><strong>Homed and levelled</strong>: <code>G28</code>, then <code>QUAD_GANTRY_LEVEL</code>
+      with the carriage empty. The command refuses otherwise &mdash; also in the dock frame
+      after a manual <code>VORTAC_GANTRY_FLAT</code> (<code>VORTAC_GANTRY_TILT</code> fixes
+      that).</li>
+  <li><strong>Tool changes work</strong> and the dock map is valid (<code>VORTAC_DETECT</code>
+      after every restart) &mdash; the run parks and picks up tools itself.</li>
+  <li><strong>Not printing.</strong></li>
+  <li><strong>Nozzles cold and clean</strong>: every tool to be measured has its heater off
+      (target 0) and is below 50&nbsp;°C, and there is no filament blob on the tip &mdash; a blob
+      is measured as nozzle.</li>
+  <li><strong>Rough <code>nozzle_offset_x/y/z</code></strong> in every tool's
+      <code>overrides:</code>. X/Y must put the nozzle on the sensor pin; Z must be right within
+      <code>search_range</code> (2&nbsp;mm by default).</li>
+  <li><strong><code>[probe] z_offset: 0</code></strong> (shipped in <code>mcu/vortac.cfg</code>;
+      the manager refuses to start otherwise).</li>
+</ul>
+
+<h4 id="offset-cal-setup">One-time sensor setup</h4>
+<ol>
+  <li><strong>Wire the switch</strong> to a free MCU input and add the
+      <a href="#offset-cal-config">config block</a>. Wire it normally closed if you can: a broken
+      wire then reads "triggered" and the run stops instead of driving on. For this first start
+      use provisional values that pass the startup checks, e.g.
+      <code>position: 150, 150, 5</code> and <code>safe_z: 30</code>; the real ones follow in
+      steps 3 and 4. After <code>RESTART</code>, run <code>QUERY_ENDSTOPS</code>:
+      <code>vortac_sexbolt</code> (<code>vortac_&lt;section name&gt;</code>) must read
+      <code>open</code> when free and <code>TRIGGERED</code> while you press it by hand. Reversed:
+      add or remove <code>!</code> on <code>pin</code>; flickering or stuck: add <code>^</code>
+      (pull-up).</li>
+  <li><strong>Mount it</strong> rigidly (it must not move or flex between P and N), roughly at
+      bed height, where the probe <em>and every nozzle</em> can reach it. The rule the module
+      checks at startup: <code>position</code> X/Y and, for every tool, <code>position +
+      nozzle_offset_x/y</code> must lie inside the X/Y travel; <code>position Z &minus;
+      search_range</code> must stay above the Z minimum. With the shipped config (Y travel up to
+      307, nozzles about 33.8&nbsp;mm in front of the probe) the nozzle over the sensor needs
+      toolhead Y = <code>position</code> Y + 33.8 &le; 307 &mdash; so the sensor goes just behind
+      the rear bed edge, no further back than a nozzle reaches at Y max.</li>
+  <li><strong>Find <code>position</code></strong>. Empty carriage (<code>VORTAC_UNLOAD</code>),
+      <code>G28</code>, <code>QUAD_GANTRY_LEVEL</code>. Jog until the probe tip sits exactly over
+      the centre of the sensor pin and run <code>GET_POSITION</code>: the <code>toolhead:</code>
+      line gives X and Y (not the G-code position, which a leftover offset would shift). Then,
+      a few mm above the sensor, run <code>PROBE</code>: the reported <code>z</code> is the Z of
+      <code>position</code>.</li>
+  <li><strong>Choose <code>safe_z</code></strong>, the travel height to and above the sensor. The
+      exact rules (the first is checked when the config loads, the others at startup &mdash;
+      Klipper does not start if one fails):
+      <ul>
+        <li><code>safe_z &gt; position Z + search_range</code></li>
+        <li>for every tool: <code>safe_z &gt; position Z + Z offset &minus; K + search_range</code> (K only for measured tools &mdash; a CAD <code>nozzle_offset_z</code> carries none)
+            (Z offset = its <code>measured_offset_z</code> if saved, else
+            <code>nozzle_offset_z</code>)</li>
+        <li><code>safe_z</code> &le; the Z axis maximum</li>
+      </ul>
+      These startup checks use the rough <code>position</code> Z. Right after measuring P the
+      command checks the same rule again with the real P and stops before any tool is picked up
+      if it fails. Leave margin anyway: largest tool Z offset + <code>position</code> Z +
+      2&nbsp;&times;&nbsp;<code>search_range</code> + a few mm. Example: <code>position</code> Z 5, largest offset 4, <code>search_range</code> 2
+      &rarr; more than 11 by the rules, <code>safe_z: 16</code> in practice. At
+      <code>safe_z</code> every nozzle must also clear clips and anything else on the travel
+      path.</li>
+  <li><strong>Enter the real values</strong>, <code>RESTART</code>, and check
+      <code>QUERY_ENDSTOPS</code> once more.</li>
+</ol>
+
+<h4 id="offset-cal-config">Config</h4>
+<p>The section goes into <code>tools.cfg</code> next to <code>[vortac_manager]</code>; the fully
+commented example with every option is in <code>configs/vortac_configs/tools.example.cfg</code>.
+All options and defaults: <a href="modules.html#vortac-offset-cal">Module reference</a>. The
+minimum:</p>
+<pre><code>[vortac_offset_cal sexbolt]
+pin: &lt;mcu&gt;:&lt;pin&gt;       # sensor switch input (^ pull-up, ! invert)
+position: &lt;x&gt;, &lt;y&gt;, &lt;z&gt;  # toolhead X/Y with the probe over the sensor (no tool) + rough probe trigger Z
+safe_z: &lt;z&gt;            # travel height to and above the sensor
+#search_range: 2.0       # trigger window +- around the expected height
+#speed: 5                # armed fast descent
+#probe_speed: 1          # the slow touches
+#samples: 3
+#sample_tolerance: 0.02</code></pre>
+<p>Never add <code>trigger_compensation</code> here &mdash; it lives in the
+<code>SAVE_CONFIG</code> block only. With one sensor, no command needs <code>SENSOR=</code>; with
+several, the first section is the default and the others are picked with
+<code>SENSOR=&lt;name&gt;</code>.</p>
+
+<h4 id="offset-cal-repeat">Repeatability test (do this first)</h4>
+<p>A spring-loaded probe (about 1&nbsp;mm travel) pressing a microswitch sensor (about 1&nbsp;mm
+travel) is soft on soft, and this combination has not been proven on the hardware yet. Before
+trusting a single number, measure without saving, three to five times:</p>
+<pre><code>VORTAC_OFFSET_CAL TOOL=ALL       # no SAVE: measures, changes nothing</code></pre>
+<p>Each run reports something like:</p>
+<pre><code>Offset calibration (sexbolt): P=10.0123, K=2.0000
+  miniGrey: N=13.4650  Z offset 4.0000 -&gt; 5.4527 (delta +1.4527)
+  miniPink: N=13.7381  Z offset 4.2000 -&gt; 5.7258 (delta +1.5258)
+Not saved (add SAVE=1 to apply).
+K is not tuned yet (initial 2.0): the first layer starts about 0.5-1.6 mm high. …</code></pre>
+<p>While K is untuned the delta contains the 2&nbsp;mm start, so it reads about 2&nbsp;mm minus
+the switch pretravel. A delta far off that (CAD offsets are good to a few tenths) points at a
+wrong rough <code>nozzle_offset_z</code> or an unusual switch.</p>
+<ul>
+  <li><strong>Every run must finish.</strong> A run aborts with <em>samples spread … &gt;
+      sample_tolerance</em> when the touches of one measurement (P or N) scatter more than
+      <code>sample_tolerance</code> (0.02&nbsp;mm).</li>
+  <li><strong>Compare the new Z offset per tool</strong> (the value after <code>-&gt;</code>, i.e.
+      <code>N &minus; P + K</code>) across the runs: it should scatter less than 0.02&nbsp;mm.
+      P alone may differ from run to run &mdash; Klipper's Z zero moves with every home and QGL;
+      only <code>N &minus; P</code> counts.</li>
+  <li>Every single touch is in <code>klippy.log</code>
+      (<code>vortac_offset_cal sexbolt: &lt;tool&gt; readings [...]</code>).</li>
+</ul>
+<p>If it scatters: clean the nozzle, check that the sensor and its mount do not flex, try a
+lower <code>probe_speed</code> or more <code>samples</code>. If <code>N &minus; P</code> still
+scatters more than about 0.02&nbsp;mm, the sensor is not good enough for Z offsets &mdash; measure
+<a href="#z-procedure">by hand</a> instead.</p>
+
+<h4 id="offset-cal-steps">First measurement and K</h4>
+<p>Done once per machine. Measure every tool first: the fold only moves tools that already have a
+measured Z offset, and a tool measured later gets K automatically.</p>
+<div class="checklist">
+  <div class="checklist-head">
+    <h4>Sensor calibration checklist</h4>
+    <button class="reset" type="button">Reset checklist</button>
+  </div>
+  <label class="check"><input type="checkbox" data-ck="oc-repeat">
+    <span class="check-text"><span class="check-title">Repeatability test passed</span>
+    <span class="check-sub">3–5 runs without <code>SAVE</code>, new Z offset per tool within 0.02&nbsp;mm (<a href="#offset-cal-repeat">above</a>).</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="oc-measure">
+    <span class="check-text"><span class="check-title">Measure every tool and save</span>
+    <span class="check-sub"><code>VORTAC_OFFSET_CAL TOOL=ALL SAVE=1</code>, check the deltas look plausible against CAD, then <code>SAVE_CONFIG</code> (restarts Klipper).</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="oc-raise">
+    <span class="check-text"><span class="check-title">Print a first-layer test</span>
+    <span class="check-sub">Slice a single-layer test (one tool, a large square) and print it normally &mdash; nothing to add to the start G-code. With K untuned the prime line and the first layer run 0.5&ndash;1.6&nbsp;mm high on purpose. (Instead of a print, a paper test with the hot tool over the bed works too, coming down from above.)</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="oc-babystep">
+    <span class="check-text"><span class="check-title">Babystep down during the first layer</span>
+    <span class="check-sub">Come down coarsely first (e.g. <code>SET_GCODE_OFFSET Z_ADJUST=-0.8 MOVE=1</code>), then fine with the UI Z-offset buttons until the layer is right. While K is untuned, up to 2.5&nbsp;mm below the tool's offset is accepted.</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="oc-fold">
+    <span class="check-text"><span class="check-title">Fold it — while the tool is still printing</span>
+    <span class="check-sub"><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (or the save button next to the Z offset in Mainsail / KlipperScreen &mdash; it is redirected to the same command). The remaining babystep (live Z offset minus the tool's Z offset, limit &plusmn;2.5&nbsp;mm while K is untuned, &plusmn;1&nbsp;mm after) moves into K and into the Z offset of every <em>measured</em> tool (tools still on their rough <code>nozzle_offset_z</code> are left alone). It needs a measured tool held with its offsets applied &mdash; after <code>PRINT_END</code> the tool is parked and the command refuses.</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="oc-save">
+    <span class="check-text"><span class="check-title">Persist and clean up</span>
+    <span class="check-sub">Let the print finish (or cancel it), then <code>SAVE_CONFIG</code>. From now on K is tuned and the 1&nbsp;mm limits apply again.</span></span>
+  </label>
+  <label class="check"><input type="checkbox" data-ck="oc-verify">
+    <span class="check-text"><span class="check-title">Verify</span>
+    <span class="check-sub">Next print without any babystep: the first layer is right for every tool.</span></span>
+  </label>
+</div>
+
+<h4 id="offset-cal-later">When to measure again</h4>
+<ul>
+  <li><strong>Nozzle or hotend changed, tool re-assembled</strong>:
+      <code>VORTAC_OFFSET_CAL TOOL=&lt;name&gt; SAVE=1</code>, then <code>SAVE_CONFIG</code>.
+      K stays.</li>
+  <li><strong>New tool</strong>: rough offsets in its <code>overrides:</code>, then the same
+      command.</li>
+  <li><strong>Every tool's first layer is off by the same amount</strong>: that is K (or your
+      preference changed). Babystep one tool during a print and fold again with
+      <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>. Do this as well after replacing the sensor.</li>
+  <li><strong>One tool is off, the others are right</strong>: re-measure that tool. Do
+      <em>not</em> fold &mdash; a fold moves every measured tool.</li>
+</ul>
+
+<h4 id="offset-cal-trouble">Troubleshooting</h4>
+<p>Every message the sensor calibration can raise. Errors during a run leave all offsets
+untouched and the nozzle at <code>safe_z</code>; the carriage is not restored, so check what is
+held (<code>VORTAC_STATUS</code>) before the next step. <code>sexbolt</code> stands for your
+sensor name, <code>miniGrey</code> for a tool.</p>
+<input class="filterbox" data-target="offset-cal-errors" type="search"
+       placeholder="Filter messages… (e.g. window, cold, safe_z)" aria-label="Filter messages">
+<div class="table-wrap">
+<table id="offset-cal-errors">
+<thead><tr><th>Message</th><th>Cause</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td colspan="3"><strong>Klipper does not start</strong></td></tr>
+<tr><td><code>[vortac_offset_cal sexbolt] safe_z must be above position z + search_range</code></td><td><code>safe_z</code> too low for the probe window.</td><td>Raise <code>safe_z</code> (<a href="#offset-cal-setup">rules</a>).</td></tr>
+<tr><td><code>… cannot reach the sensor: probe at X=… Y=…</code></td><td><code>position</code> X/Y outside the X/Y travel.</td><td>Re-read <code>position</code> with <code>GET_POSITION</code>.</td></tr>
+<tr><td><code>… cannot reach the sensor: miniGrey at X=… Y=…</code></td><td>With that tool, the nozzle over the sensor (<code>position + nozzle_offset_x/y</code>) is outside the travel &mdash; usually the sensor sits too far back.</td><td>Move the sensor forward (closer to the rear bed edge); check the sign of the tool's <code>nozzle_offset_x/y</code>.</td></tr>
+<tr><td><code>… miniGrey: search window reaches Z=…, above safe_z</code></td><td>That tool's Z offset is larger than <code>safe_z</code> allows.</td><td>Raise <code>safe_z</code> above the reported Z (plus margin), or fix a far too large rough <code>nozzle_offset_z</code>.</td></tr>
+<tr><td><code>miniGrey: search window reaches Z=… (P=…), above safe_z …</code></td><td>Same rule, checked during the run with the measured P: P came out higher than <code>position</code> Z suggested. The run stops with an empty carriage, nothing changed.</td><td>Raise <code>safe_z</code>, or set <code>position</code> Z to the reported P.</td></tr>
+<tr><td><code>… probe search window reaches below Z axis minimum</code></td><td><code>position</code> Z &minus; <code>search_range</code> is below the Z minimum: the sensor head sits too low.</td><td>Mount the sensor higher, or lower <code>search_range</code>.</td></tr>
+<tr><td><code>… safe_z … above axis maximum</code></td><td><code>safe_z</code> higher than Z can travel.</td><td>Lower <code>safe_z</code>.</td></tr>
+<tr><td><code>… the probe endstop is not usable for probing</code> / <code>the sensor endstop …</code></td><td>No <code>[probe]</code> section, or the endstop has no Z steppers.</td><td>Check <code>[probe]</code> and the sensor <code>pin</code>.</td></tr>
+<tr><td><code>… requires [vortac_manager]</code></td><td>The sensor section without the toolchanger.</td><td>Load <code>tools.cfg</code> with <code>[vortac_manager]</code>.</td></tr>
+<tr><td><code>… axes: … is not supported yet (only z)</code></td><td>Only Z can be measured.</td><td>Remove <code>axes</code> or set <code>z</code>.</td></tr>
+<tr><td colspan="3"><strong>The command refuses to start</strong></td></tr>
+<tr><td><code>No tool held — load one or pass TOOL=&lt;name&gt;|ALL</code></td><td>Without <code>TOOL=</code> the held tool is measured.</td><td>Add <code>TOOL=&lt;name&gt;</code> or <code>TOOL=ALL</code>.</td></tr>
+<tr><td><code>Tool '…' not registered or unavailable (known tools: …)</code></td><td>Typo, or the tool is commented out.</td><td>Use a name from the list (<code>T1</code> works too).</td></tr>
+<tr><td><code>miniGrey has no measured Z offset: K only means something for measured tools. …</code></td><td><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> with a tool that was never measured.</td><td>Measure it first (<code>VORTAC_OFFSET_CAL TOOL=miniGrey SAVE=1</code>), then tune the first layer with it.</td></tr>
+<tr><td><code>Refused while printing</code></td><td>A print is running.</td><td>Measure between prints.</td></tr>
+<tr><td><code>Measure cold: miniGrey is heating or above 50C. …</code></td><td>A tool to be measured has a target temperature or is still hot.</td><td>Heater off (<code>SET_HEATER_TEMPERATURE HEATER=&lt;extruder&gt; TARGET=0</code>), wait, clean the tip.</td></tr>
+<tr><td><code>Home all axes first (G28)</code></td><td>Not homed.</td><td><code>G28</code>.</td></tr>
+<tr><td><code>Run QUAD_GANTRY_LEVEL first — …</code></td><td>No QGL since the last home/restart, or the dock frame is active.</td><td><code>QUAD_GANTRY_LEVEL</code> (empty carriage), or <code>VORTAC_GANTRY_TILT</code> after a manual FLAT.</td></tr>
+<tr><td><code>Vortac: probing refused — tool … is reported grabbed by grab_sense. …</code></td><td>After parking, a <code>grab_sense</code> pin still reads grabbed, so P is not measured.</td><td>Check the carriage and <code>VORTAC_SENSE_STATUS</code>; fix the pin before going on.</td></tr>
+<tr><td colspan="3"><strong>The run stops during the measurement</strong></td></tr>
+<tr><td><code>probe: triggered at Z=…, above the expected window (… +- 2.0). …</code></td><td>The probe fired higher than <code>position</code> Z allows: Z set too low, or the probe hit the sensor body or something else.</td><td>Centre the probe over the pin again and re-read Z with <code>PROBE</code>.</td></tr>
+<tr><td><code>miniGrey: triggered at Z=…, above the expected window …</code></td><td>The nozzle fired earlier than its Z offset predicts: the configured Z offset is too <em>small</em> by more than <code>search_range</code> (the nozzle hangs lower), or the nozzle hit the sensor off-centre.</td><td>Fix the rough <code>nozzle_offset_z</code> / <code>nozzle_offset_x/y</code>. With a saved <code>measured_offset_z</code>, that one is used &mdash; delete it from the <code>SAVE_CONFIG</code> block if it is wrong.</td></tr>
+<tr><td><code>probe (sexbolt): No trigger on probe after full movement</code></td><td>The probe did not fire within the window: <code>position</code> Z too high, or the probe misses the sensor.</td><td>Check <code>position</code> X/Y and Z as in <a href="#offset-cal-setup">setup step 3</a>.</td></tr>
+<tr><td><code>miniGrey (sexbolt): No trigger on probe after full movement</code></td><td>The sensor switch did not fire within the window: the Z offset is too <em>large</em> (nozzle higher than configured), the nozzle misses the pin, or the switch is not read.</td><td>Fix the rough offsets; check the switch with <code>QUERY_ENDSTOPS</code>. ("probe" is Klipper's wording for any probing move.)</td></tr>
+<tr><td><code>… (sexbolt): Probe triggered prior to movement</code></td><td>The switch already reads triggered at <code>safe_z</code>: inverted <code>pin</code>, broken wire on a normally-closed switch, stuck pin (or a stuck probe for <code>probe</code>).</td><td><code>QUERY_ENDSTOPS</code> / <code>QUERY_PROBE</code> with nothing touching.</td></tr>
+<tr><td><code>…: samples spread 0.0… mm &gt; sample_tolerance 0.0200 (…)</code></td><td>The slow touches of one measurement scatter: dirty tip, loose sensor or mount, soft contact.</td><td>Clean, tighten, retry; see <a href="#offset-cal-repeat">repeatability</a>.</td></tr>
+<tr><td colspan="3"><strong>Folding the babystep</strong></td></tr>
+<tr><td><code>Hold the tool you tuned the first layer with, in the print frame with its offsets applied, and run this again</code></td><td>No tool held (e.g. after <code>PRINT_END</code>), or the dock frame is active.</td><td>Run it during the print, while the tuned tool is printing.</td></tr>
+<tr><td><code>No Z babystep to fold.</code></td><td>The live Z offset equals the tool's Z offset.</td><td>Nothing to do.</td></tr>
+<tr><td><code>Refused: a babystep of … mm is not a first-layer tweak (limit 1.0 mm). …</code></td><td>The live offset differs from the tool's by more than 1&nbsp;mm (2.5&nbsp;mm while K is untuned) &mdash; not a babystep (hand-set offset, or the measurement is far off).</td><td>Reset with <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code>, re-measure the tool.</td></tr>
+<tr><td colspan="3"><strong>Related (vortac_manager / vortac_tool)</strong></td></tr>
+<tr><td><code>Vortac: PROBE_CALIBRATE is disabled — …</code></td><td>It would write a probe <code>z_offset</code>, which must stay 0.</td><td>Use <code>VORTAC_OFFSET_CAL</code>. Remove old macros that call it.</td></tr>
+<tr><td><code>Vortac: Z_OFFSET_APPLY_… saves a babystep into the offset sensor's trigger_compensation, but no [vortac_offset_cal] section is configured.</code></td><td>The UI's "save Z offset" button without an offset sensor.</td><td>Configure the sensor, or put the babystep into the tool's <code>nozzle_offset_z</code> by hand.</td></tr>
+<tr><td><code>Vortac: refused — a Z offset of … would put miniGrey's nozzle … mm below its calibrated height. …</code></td><td>An offset change would drop more than 1&nbsp;mm (2.5&nbsp;mm while K is untuned) below the held tool's Z offset (UI "clear offset", a restored state).</td><td>Babystep with <code>Z_ADJUST</code>, reset with <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code>.</td></tr>
+<tr><td><code>vortac_manager: [probe] z_offset must be 0 (found …)</code></td><td>A probe <code>z_offset</code> from the old model.</td><td><a href="#migration">Migration</a>.</td></tr>
+<tr><td><code>vortac_tool …: gcode_offset_x is no longer supported. …</code></td><td>Unconverted tool file.</td><td><a href="#migration">Migration</a>.</td></tr>
+<tr><td><code>Option 'nozzle_offset_x' in section 'vortac_tool …' must be specified</code></td><td>A tool without nozzle offsets.</td><td>Add rough values to its <code>overrides:</code>.</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="callout">
+  <span class="callout-title">Safety</span>
+  <p>Every descent below <code>safe_z</code> is armed and bounded by <code>search_range</code>
+  around the expected height (probe: <code>position</code> Z; nozzle: P plus the tool's current Z
+  offset minus K). No trigger, a trigger above the window or scattered samples stop with an error
+  and leave the offsets untouched &mdash; a wrong <code>position</code> Z or rough offset ends in
+  an error, never in a crash. <code>safe_z</code> is checked against every search window at startup (with
+  <code>position</code> Z) and again after P (with the real P); still give it the margin described
+  in <a href="#offset-cal-setup">setup step 4</a>.</p>
+</div>
+
+<h3 id="z-procedure">Measuring a tool's Z offset by hand</h3>
+<p>Without a sensor, on a homed, levelled and meshed machine:</p>
+<ol>
+  <li>Pick the tool up (<code>VORTAC_LOAD TOOL=&lt;name&gt;</code>). Its current Z offset
+      must already be a rough, positive value (nozzle tip below the probe trigger height) —
+      otherwise a <code>G1 Z0</code> drives the nozzle into the bed.</li>
+  <li>Move to the bed centre and <strong>jog</strong> the nozzle down in small steps until a
+      sheet of paper just drags. Never command <code>Z0</code> with an unmeasured tool.</li>
+  <li>Read the displayed Z, call it <code>Z_paper</code>. The new offset is
+      <code>current Z offset + Z_paper</code> (the current one is <code>gcode_offset_z</code> in the
+      tool's status). Write it into that tool's <code>overrides:</code> as
+      <code>nozzle_offset_z</code>. If the tool has a <code>measured_offset_z</code> in the
+      <code>SAVE_CONFIG</code> block, that one wins &mdash; delete it.</li>
+</ol>
+<p>Fine-tune live with <code>SET_GCODE_OFFSET Z_ADJUST=…</code> during a first layer and add the
+accumulated adjustment to the same <code>nozzle_offset_z</code> afterwards.</p>
+
+<h3 id="tool-xy-offsets">XY offsets</h3>
+<p>Start every tool with its XY offset from CAD. What a print needs is that the tools agree with
+each other, so align them with a test print: a cross or a set of parallel lines drawn by one
+tool, with the same pattern drawn on top by the next. Measure the shift, then
+<strong>subtract</strong> it: if the second tool's lines land 0.3&nbsp;mm too far in +X, lower
+its <code>nozzle_offset_x</code> by 0.30. Repeat until the two patterns coincide; 0.05&nbsp;mm is
+a realistic target.</p>
 <div class="callout tip">
   <span class="callout-title">Check repeatability first</span>
   <p>Offsets are only meaningful if the pickup is repeatable. Run
@@ -293,29 +689,36 @@ G28
 QUAD_GANTRY_LEVEL
 BED_MESH_CALIBRATE PROFILE=default
 SAVE_CONFIG</code></pre>
-<p>The tracked configuration in <code>mcu/octopus.cfg</code>:</p>
+<p>The tracked configuration in <code>mcu/kraken.cfg</code>:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Option</th><th>Value</th><th>What to check</th></tr></thead>
 <tbody>
-<tr><td><code>mesh_min</code></td><td><code>10, 40</code></td><td>Probe coordinates. Y must stay ≥ the probe's <code>y_offset</code> (33.8) so the nozzle stays on the bed while the probe reaches the front row.</td></tr>
-<tr><td><code>mesh_max</code></td><td><code>290, 250</code></td><td>Rear limit is bounded by <code>y_offset</code> too: the carriage travels 33.8 mm further back than the probed point.</td></tr>
-<tr><td><code>probe_count</code></td><td><code>3, 3</code></td><td>Fine for a quick check; raise it (5×5, 7×7) for the profile you actually print with.</td></tr>
-<tr><td><code>horizontal_move_z</code></td><td><code>4</code></td><td>Must clear any clips/warping.</td></tr>
-<tr><td><code>fade_start</code> / <code>fade_end</code> / <code>fade_target</code></td><td><code>1</code> / <code>10</code> / <code>0</code></td><td>Mesh compensation fades out between Z1 and Z10 mm.</td></tr>
-<tr><td><code>speed</code></td><td><code>200</code></td><td>Travel speed between points.</td></tr>
+<tr><td><code>mesh_min</code></td><td><code>10, 40</code></td><td>Bed positions where the probe touches (Klipper moves the toolhead there minus the probe offset). Every point must lie on the bed and be reachable.</td></tr>
+<tr><td><code>mesh_max</code></td><td><code>290, 250</code></td><td>Same. The mesh should cover every nozzle's print area — outside it Klipper uses the edge value.</td></tr>
+<tr><td><code>probe_count</code></td><td><code>4, 4</code></td><td>Fine for a quick check; raise it (5×5, 7×7) for the profile you actually print with.</td></tr>
+<tr><td><code>horizontal_move_z</code></td><td><code>6</code></td><td>Must clear any clips/warping.</td></tr>
+<tr><td><code>fade_start</code> / <code>fade_end</code></td><td>not set</td><td>Keep fade off. The mesh is absolute (it defines Z0), and fading would drop that height above <code>fade_end</code>.</td></tr>
+<tr><td><code>zero_reference_position</code></td><td>not set</td><td>Must stay unset. It would normalise the mesh to one point and hand Z0 back to the Z endstop.</td></tr>
+<tr><td><code>speed</code></td><td><code>500</code></td><td>Travel speed between points.</td></tr>
 </tbody>
 </table>
 </div>
 <p>The mesh describes the <strong>bed surface relative to the levelled gantry</strong>, so it is
 only valid together with a QGL run — and it is tool-independent (the probe is on the carriage).
-Per-tool height differences are handled by <code>gcode_offset_z</code>, not by the mesh.</p>
+Per-tool height differences are handled by <code>nozzle_offset_z</code>, not by the mesh. Where the
+mesh is read is per tool, though: after every tool change the manager sets
+<code>BED_MESH_OFFSET</code> to the negated XY gcode offset, so the lookup happens under the nozzle
+instead of at the reference point. <code>VORTAC_STATUS</code> shows the active lookup offset
+(<em>Mesh lookup</em>).</p>
 <div class="callout tip">
   <span class="callout-title">Mesh at printing temperature</span>
   <p>Calibrate with the bed at its actual print temperature and after a proper heat soak —
   a cold mesh on a heated bed is worse than no mesh. If you print at several bed temperatures,
   save one profile per temperature (<code>PROFILE=pei_100</code>) and load it in your
-  print-start macro.</p>
+  print-start macro. Keep in mind that the mesh is absolute: a saved profile carries the Z
+reference of the home it was probed after, so loading it shifts the first layer by the Z homing
+repeatability. A fresh mesh per print is the accurate choice.</p>
 </div>
 
 <h2 id="extruder">6 — Per-tool extruder and heater calibration</h2>
@@ -382,12 +785,13 @@ probe_points: 150, 150, 20</code></pre></li>
 <table>
 <thead><tr><th>Result</th><th>Where it lives</th><th>Survives restart?</th></tr></thead>
 <tbody>
-<tr><td>Probe <code>z_offset</code>, PID values, bed mesh profiles</td><td>config / autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
-<tr><td>Per-tool <code>gcode_offset_*</code>, <code>rotation_distance</code>, shaper values</td><td>your tool <code>.cfg</code> (<code>overrides:</code>)</td><td><strong>Yes</strong> — plain config, you wrote them</td></tr>
+<tr><td>PID values, bed mesh profiles</td><td>config / autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
+<tr><td>Measured Z offsets (<code>measured_offset_z</code>), sensor <code>trigger_compensation</code></td><td>autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
+<tr><td>Per-tool <code>nozzle_offset_*</code>, <code>rotation_distance</code>, shaper values</td><td>your tool <code>.cfg</code> (<code>overrides:</code>)</td><td><strong>Yes</strong> — plain config, you wrote them</td></tr>
 <tr><td>Dock positions, grabber LUT, zero offset</td><td>autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
 <tr><td>QGL tilt (stored deltas, FLAT/TILT state)</td><td>RAM</td><td><strong>No</strong> — re-run <code>QUAD_GANTRY_LEVEL</code></td></tr>
 <tr><td>Dock map / detected tools</td><td>RAM</td><td><strong>No</strong> — re-run <code>VORTAC_DETECT</code></td></tr>
-<tr><td>Live <code>SET_GCODE_OFFSET</code> adjustments</td><td>RAM</td><td><strong>No</strong> — fold them into the config</td></tr>
+<tr><td>Live <code>SET_GCODE_OFFSET</code> adjustments</td><td>RAM</td><td><strong>No</strong> — fold them with <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> or the UI's save button (sensor) or into <code>nozzle_offset_z</code> (by hand)</td></tr>
 </tbody>
 </table>
 </div>

@@ -37,8 +37,24 @@
 #       clear of every tool.
 #   5. VORTAC_GANTRY_TILT                  -- bed-flat geometry for printing,
 #       and back to the print coordinate system (qgl_state restores the mesh)
-#   6. SET_GCODE_OFFSET to target's offsets (+ captured live adjustment)
+#   6. SET_GCODE_OFFSET to target's offsets (+ captured live adjustment);
+#       the bed mesh lookup follows it via BED_MESH_OFFSET
+#       (_install_offset_hooks)
 #   7. tool_activate_gcode (target tool, if any)
+#
+# OFFSET MODEL: the kinematic reference point (what the endstops position)
+# is the probe minus [probe] x/y_offset — a machine constant, chosen so the
+# probe gets as close to the front-left bed corner as it can. Each tool's
+# nozzle_offset_x/y/z is its nozzle position relative to the PROBE (measured
+# in CAD or on a sensor); the manager applies
+#   gcode offset = nozzle_offset - [probe] offset
+# so G-code coordinates are nozzle positions on the bed. Z is relative to
+# the probe trigger: [probe] z_offset is 0 (checked at connect) and the
+# absolute bed mesh defines Z0. The mesh is indexed by bed position, its
+# lookup by toolhead position, so the lookup is shifted by the negated XY
+# gcode offset to read the mesh under the nozzle. A gcode Z offset far below
+# the held tool's own is refused (_guard_offset_change): it would put the
+# nozzle into the bed.
 #
 # VORTAC_DETECT uses ARGB strobe-by-subtraction to populate the dock
 # occupancy map at runtime instead of relying only on the home_dock bootstrap.
@@ -129,6 +145,10 @@ import re
 # Tunables: dock_check_zstep, dock_check_ystep, dock_check_steps,
 # dock_retries, dock_contact_settle, sense_settle.
 
+# How far a gcode Z offset may drop below the held tool's own Z offset
+# before it is refused (_guard_offset_change). Babysteps are tenths of a
+# millimetre; dropping the whole tool offset (several mm) is a bed crash.
+OFFSET_GUARD_MARGIN = 1.0
 
 
 class VortacManager:
@@ -430,6 +450,9 @@ class VortacManager:
         self.dock_power_override = {}
         # Debounce for the watchdog: at most one fix in flight at a time.
         self._watchdog_fix_pending = False
+        # Set by vortac_offset_cal while it measures: pickups stay cold (no
+        # heat-up, no prime) so no ooze ends up on the measured nozzle tip.
+        self.cold_pickup = False
 
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command(
@@ -551,7 +574,10 @@ class VortacManager:
 
         self.qgl_state = self.printer.lookup_object('vortac_qgl_state', None)
 
+        self._check_probe_z_offset()
         self._install_probe_guard()
+        self._block_probe_offset_commands()
+        self._install_offset_hooks()
         self._install_restart_guard()
 
         for tool_id, tool in self.tools.items():
@@ -646,6 +672,226 @@ class VortacManager:
             setattr(probe, attr, guarded)
         logging.info("vortac_manager: probe guard installed "
                      "(probing refused while a tool is held)")
+
+    def _check_probe_z_offset(self):
+        """Z is relative to the probe trigger: each tool's nozzle_offset_z
+        is its tip below the trigger height and the absolute mesh puts Z0
+        there. A probe z_offset would count that distance twice."""
+        probe = self.printer.lookup_object('probe', None)
+        if probe is None:
+            return
+        z = probe.get_offsets()[2]
+        if abs(z) > 1e-9:
+            raise self.printer.config_error(
+                f"vortac_manager: [probe] z_offset must be 0 (found "
+                f"{z:.3f}). Every tool's nozzle_offset_z holds its nozzle "
+                f"tip relative to the probe trigger. Set z_offset: 0 in "
+                f"[probe] (mcu/vortac.cfg) and move the old value into the "
+                f"tools' nozzle_offset_z.")
+
+    def _block_probe_offset_commands(self):
+        """PROBE_CALIBRATE and Z_OFFSET_APPLY_PROBE write a probe z_offset,
+        which must stay 0; Z_OFFSET_APPLY_ENDSTOP writes position_endstop,
+        which the absolute mesh cancels out again. The two Z_OFFSET_APPLY_*
+        commands are what the UIs' "save Z offset" buttons send (Mainsail,
+        KlipperScreen), so they fold the babystep into K instead."""
+        gcode = self.printer.lookup_object('gcode')
+        if gcode.register_command('PROBE_CALIBRATE', None) is not None:
+            def refuse(gcmd):
+                raise gcmd.error(
+                    "Vortac: PROBE_CALIBRATE is disabled — tool Z offsets "
+                    "are relative to the probe trigger, so the probe "
+                    "z_offset stays 0. Measure a tool with "
+                    "VORTAC_OFFSET_CAL.")
+            gcode.register_command('PROBE_CALIBRATE', refuse)
+
+        for cmd in ('Z_OFFSET_APPLY_PROBE', 'Z_OFFSET_APPLY_ENDSTOP'):
+            gcode.register_command(cmd, None)
+
+            def fold(gcmd, _cmd=cmd):
+                if not self.printer.lookup_objects('vortac_offset_cal'):
+                    raise gcmd.error(
+                        f"Vortac: {_cmd} saves a babystep into the offset "
+                        f"sensor's trigger_compensation, but no "
+                        f"[vortac_offset_cal] section is configured.")
+                gcmd.respond_info(
+                    f"{_cmd} -> VORTAC_OFFSET_CAL_SAVE_BABYSTEP")
+                gcode.run_script_from_command(
+                    "VORTAC_OFFSET_CAL_SAVE_BABYSTEP")
+
+            gcode.register_command(
+                cmd, fold, desc="Vortac: fold the live Z babystep into K")
+
+    # --------------------------------------------------------------------
+    # Gcode offset guard and bed mesh lookup under the nozzle
+    # --------------------------------------------------------------------
+
+    def _install_offset_hooks(self):
+        """Two jobs around every change of the gcode offset or the mesh.
+
+        Guard: relative to the probe trigger the held tool's Z offset is
+        several mm. An offset that drops far below it (a UI "clear Z
+        offset", a RESTORE_GCODE_STATE of an empty-carriage state) would
+        drive the nozzle into the bed, so it is refused before it executes.
+
+        Mesh lookup: the mesh is indexed by bed position (where the probe
+        touched) and looked up at the toolhead position, but the nozzle
+        sits at toolhead - gcode offset, so the lookup offset must always
+        equal the negated XY gcode offset. Set on
+        every mesh that gets installed (calibrated, loaded, restored after
+        dock motion — a new mesh starts at 0) and after every offset change.
+        The manager and vortac_qgl_state change the offset only through
+        SET_GCODE_OFFSET, so the two commands cover every path."""
+        bed_mesh = self.printer.lookup_object('bed_mesh', None)
+        if bed_mesh is not None:
+            original_set_mesh = bed_mesh.set_mesh
+
+            def set_mesh(mesh):
+                if mesh is not None:
+                    self._apply_mesh_offsets(mesh)
+                # set_mesh resets the gcode position for the new transform.
+                original_set_mesh(mesh)
+
+            bed_mesh.set_mesh = set_mesh
+
+        gcode = self.printer.lookup_object('gcode')
+        for cmd in ('SET_GCODE_OFFSET', 'RESTORE_GCODE_STATE'):
+            original = gcode.register_command(cmd, None)
+            if original is None:
+                continue
+
+            def hooked(gcmd, _original=original, _cmd=cmd):
+                self._guard_offset_change(_cmd, gcmd)
+                _original(gcmd)
+                self._sync_mesh_offset()
+
+            # No desc: the command keeps its original help text.
+            gcode.register_command(cmd, hooked)
+
+    def _guard_offset_change(self, cmd, gcmd):
+        tool = self.current_tool
+        if tool is None or not self.offsets_applied:
+            return
+        if self.qgl_state is not None and self.qgl_state.in_dock_frame():
+            return  # dock motion runs offset-free on purpose
+        gcode_move = self.printer.lookup_object('gcode_move')
+        if cmd == 'SET_GCODE_OFFSET':
+            # Same precedence as gcode_move: Z wins over Z_ADJUST.
+            new_z = gcmd.get_float('Z', None)
+            if new_z is None:
+                adjust = gcmd.get_float('Z_ADJUST', None)
+                if adjust is None:
+                    return
+                new_z = gcode_move.get_status()['homing_origin'][2] + adjust
+        else:
+            state = gcode_move.saved_states.get(gcmd.get('NAME', 'default'))
+            if state is None or 'homing_position' not in state:
+                return
+            new_z = state['homing_position'][2]
+        margin = OFFSET_GUARD_MARGIN
+        if tool.measured_offset_z is not None:
+            # Measured while K was untuned, the tool sits high on purpose;
+            # its first babystep may come down further.
+            margin = max([margin] + [
+                oc.offset_limit() for _, oc in
+                self.printer.lookup_objects('vortac_offset_cal')])
+        floor = tool.gcode_offset_z - margin
+        if new_z < floor:
+            raise gcmd.error(
+                f"Vortac: refused — a Z offset of {new_z:.3f} would put "
+                f"{tool.tool_id}'s nozzle {tool.gcode_offset_z - new_z:.2f} "
+                f"mm below its calibrated height. Z is relative to the "
+                f"probe trigger, so the tool offset IS the Z offset "
+                f"({tool.gcode_offset_z:.3f}). Babystep relative to it "
+                f"(Z_ADJUST), or reset with SET_GCODE_OFFSET "
+                f"Z={tool.gcode_offset_z:.3f}.")
+
+    def _apply_mesh_offsets(self, mesh):
+        set_offsets = getattr(mesh, 'set_mesh_offsets', None)
+        if set_offsets is None:
+            logging.warning("vortac_manager: bed mesh has no "
+                            "set_mesh_offsets — lookup stays at the "
+                            "reference point, not under the nozzle")
+            return
+        origin = self.printer.lookup_object(
+            'gcode_move').get_status()['homing_origin']
+        set_offsets([-origin[0], -origin[1]])
+
+    def _sync_mesh_offset(self):
+        bed_mesh = self.printer.lookup_object('bed_mesh', None)
+        mesh = bed_mesh.get_mesh() if bed_mesh is not None else None
+        if mesh is None:
+            return  # none, or suspended for dock motion (set_mesh syncs)
+        self._apply_mesh_offsets(mesh)
+        # The lookup moved under the current toolhead position.
+        self.printer.lookup_object('gcode_move').reset_last_position()
+
+    def _mesh_lookup_line(self):
+        bed_mesh = self.printer.lookup_object('bed_mesh', None)
+        mesh = bed_mesh.get_mesh() if bed_mesh is not None else None
+        if mesh is None:
+            return 'no mesh loaded'
+        offsets = getattr(mesh, 'mesh_offsets', None)
+        if offsets is None:
+            return 'n/a'
+        return f"X={offsets[0]:.3f} Y={offsets[1]:.3f}"
+
+    def apply_held_tool_offsets(self, gcmd=None):
+        """A held tool must sit on its offsets: Z0 is the probe trigger, so
+        a held tool on a zero offset is its whole Z offset below Z0. Applied
+        as soon as the held tool is established (detection, manual
+        declaration). Not in the dock frame — offsets stay zero there and
+        the next T<n> applies them."""
+        tool = self.current_tool
+        if tool is None or self.offsets_applied:
+            return
+        if self.qgl_state is not None and self.qgl_state.in_dock_frame():
+            return
+        owed = self.pending_offset_adjust
+        self.printer.lookup_object('gcode').run_script_from_command(
+            f'SET_GCODE_OFFSET X={tool.gcode_offset_x + owed[0]:.6f} '
+            f'Y={tool.gcode_offset_y + owed[1]:.6f} '
+            f'Z={tool.gcode_offset_z + owed[2]:.6f} MOVE=0')
+        self.offsets_applied = True
+        self.pending_offset_adjust = (0.0, 0.0, 0.0)
+        self._report(gcmd, f"Vortac: applied {tool.tool_id}'s offsets")
+
+    def _forget_held_tool(self):
+        """current_tool goes to None without a tool change (detection found
+        the carriage empty, or CLEAR=1). Only the babystep stays in the live
+        offset: the tool's own offsets (several mm in Z) would otherwise be
+        carried into the next pickup as a live adjustment."""
+        tool = self.current_tool
+        self.current_tool = None
+        if tool is None or not self.offsets_applied:
+            return
+        self.offsets_applied = False
+        if self.qgl_state is not None and self.qgl_state.in_dock_frame():
+            return
+        origin = self.printer.lookup_object(
+            'gcode_move').get_status()['homing_origin']
+        self.printer.lookup_object('gcode').run_script_from_command(
+            f'SET_GCODE_OFFSET X={origin[0] - tool.gcode_offset_x:.6f} '
+            f'Y={origin[1] - tool.gcode_offset_y:.6f} '
+            f'Z={origin[2] - tool.gcode_offset_z:.6f} MOVE=0')
+
+    def set_tool_offset_z(self, tool, value, adjust_live=True):
+        """The one way to change a tool's Z offset at runtime (persisted,
+        SAVE_CONFIG writes it). If the tool is held with its offsets
+        applied, the live offset moves by the same delta — otherwise the
+        next change would read -delta as babystepping and carry it on.
+        adjust_live=False when the live offset already contains the delta
+        (folding a babystep)."""
+        delta = value - tool.gcode_offset_z
+        tool.set_measured_offset_z(value)
+        if (adjust_live and tool is self.current_tool
+                and self.offsets_applied and abs(delta) > 1e-9):
+            self.printer.lookup_object('gcode').run_script_from_command(
+                f'SET_GCODE_OFFSET Z_ADJUST={delta:.6f} MOVE=0')
+
+    def change_tool(self, target, gcmd):
+        """Python API: switch to `target` (None = empty carriage)."""
+        self._change_to(target, gcmd)
 
     # --------------------------------------------------------------------
     # Restart guard
@@ -1299,6 +1545,7 @@ class VortacManager:
                 # [extruder]; the freshly detected held tool must take over
                 # or extrusion keeps checking the wrong (cold) heater.
                 self._sync_active_extruder(self.current_tool, gcmd)
+                self.apply_held_tool_offsets(gcmd)
             elif len(grabbed_ids) == 0:
                 # A held tool without sense readings can never show up in
                 # grabbed_ids — clearing current_tool on that non-evidence
@@ -1306,7 +1553,7 @@ class VortacManager:
                 # held tool into the target's dock.
                 if (self.current_tool is None
                         or self.current_tool.sense_ready()):
-                    self.current_tool = None
+                    self._forget_held_tool()
             else:
                 # The grabber holds at most one tool, so two grab_sense LOW
                 # at once means at least one reading is lying. current_tool
@@ -1569,8 +1816,10 @@ class VortacManager:
         # the offset was already parked and zeroed by FLAT, so it is taken
         # over from there (and dropped there, so TILT does not restore the
         # LEAVING tool's offsets over the arriving tool's).
-        # If the change aborts mid-motion the offsets stay zeroed: that is
-        # the safe state for the manual recovery that follows anyway.
+        # If the change aborts mid-motion the offsets stay zeroed. Z0 is the
+        # probe trigger, so that leaves a held nozzle its whole Z offset below
+        # Z0, so re-issue T<n> for the held tool (it re-applies them) before
+        # going anywhere near the bed.
         if managed_frame:
             live = (self.qgl_state.take_saved_offset()
                     or (0.0, 0.0, 0.0))
@@ -1590,6 +1839,9 @@ class VortacManager:
                   live[1] - (cur.gcode_offset_y if cur else 0.0) + owed[1],
                   live[2] - (cur.gcode_offset_z if cur else 0.0) + owed[2])
         self.pending_offset_adjust = adjust
+        # From here on homing_origin no longer holds the tool's offsets —
+        # cleared BEFORE the zeroing below so the offset guard lets it pass.
+        self.offsets_applied = False
         if any(abs(a) > 1e-6 for a in adjust):
             gcmd.respond_info(
                 f"Vortac: carrying live offset adjustment "
@@ -1612,7 +1864,6 @@ class VortacManager:
                     # change; never overwrite it with None.
                     self.suspended_mesh = mesh
                     bed_mesh.set_mesh(None)
-        self.offsets_applied = False
 
         # 3. Park the held tool (if any). Dock resolution: detection map ->
         # "where I fetched it from" -> optional manual home_dock.
@@ -1741,8 +1992,11 @@ class VortacManager:
             # retract given back before anything user-defined runs, so a
             # purge in the hook meets a hot, primed nozzle.
             self._pickup_temperature_and_prime(target, gcmd)
-            self._render(self._hook(target, 'activate'),
-                         tool=target, dock=None, gcmd=gcmd)
+            # A cold pickup for offset calibration skips the hook too: a
+            # purge would fail cold, a wipe would drag the measured tip.
+            if not self.cold_pickup:
+                self._render(self._hook(target, 'activate'),
+                             tool=target, dock=None, gcmd=gcmd)
         else:
             gcode.run_script_from_command(
                 f'SET_GCODE_OFFSET X={adjust[0]:.6f} Y={adjust[1]:.6f} '
@@ -2402,6 +2656,14 @@ class VortacManager:
         """Runs as the tool arrives: back to print temperature, WAIT, undo
         the park retract. Called BEFORE tool_activate_gcode so a purge in
         that hook meets a hot, primed nozzle."""
+        if self.cold_pickup:
+            # Offset calibration: no heat, no prime -- nothing may ooze onto
+            # the nozzle tip that is about to be measured. A pending retract
+            # stays recorded and is given back at the next normal pickup.
+            gcmd.respond_info(
+                f"Vortac: {tool.tool_id} picked up cold for offset "
+                f"calibration")
+            return
         status = self._extruder_status(tool)
         if status is None:
             return
@@ -2508,6 +2770,7 @@ class VortacManager:
             f"  Status LED   : {self.argb_status_mode}\n"
             f"  Cal selected : {cal_dock} / {cal_tool}\n"
             f"  QGL state    : {qgl}\n"
+            f"  Mesh lookup  : {self._mesh_lookup_line()}\n"
             f"  Tool temps   : {self._temp_line()}\n"
             f"  Change hooks : {self._hook_line()}")
 
@@ -2585,16 +2848,17 @@ class VortacManager:
         tool_arg = gcmd.get('TOOL', None)
         clear = gcmd.get('CLEAR', None)
         if clear is not None:
-            self.current_tool = None
+            self._forget_held_tool()
             gcmd.respond_info("Cleared current Vortac tool")
             return
         if tool_arg is None:
             raise gcmd.error("Missing TOOL=<name>|Tn or CLEAR=1")
         self.current_tool = self._get_tool(tool_arg, gcmd)
-        # Manually declared — nothing applied this tool's offsets, so the
-        # next change must not subtract them from homing_origin.
+        # Manually declared — whatever homing_origin holds belongs to
+        # another tool (or none).
         self.offsets_applied = False
         self._sync_active_extruder(self.current_tool, gcmd)
+        self.apply_held_tool_offsets(gcmd)
         gcmd.respond_info(
             f"Set current Vortac tool to {self.current_tool.tool_id} "
             f"(no motion performed)")

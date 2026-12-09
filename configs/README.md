@@ -81,16 +81,21 @@ every tool change.
 3. **Rename the namespace**: `[mcu myTool]` + `[include_with myTool …]` —
    those two headers are the only places the name appears.
 4. **Set the new `canbus_uuid`** under `[mcu myTool]`.
-5. **Add `[include tools/myTool.cfg]` to `tools.cfg`** — its position in the
+5. **Set rough nozzle offsets**: `vortac_tool TN.nozzle_offset_x/y/z` in the
+   tool file's `overrides:` (probe minus nozzle, from CAD). Required —
+   Klipper refuses to start without them.
+6. **Add `[include tools/myTool.cfg]` to `tools.cfg`** — its position in the
    include list is its tool number. Make sure `dock_count` covers the dock.
-6. **Restart Klipper**. `vortac_manager` refuses to start (with a clear
+7. **Restart Klipper**. `vortac_manager` refuses to start (with a clear
    message) on duplicated `mcu_name`/`canbus_uuid`/sense pins,
    non-contiguous tool indices, or an `mcu_name` without a matching
    `[mcu …]` section — fix what it names.
-7. **Verify**: `VORTAC_STATUS` lists both tools; `VORTAC_DETECT DEBUG=1`
+8. **Verify**: `VORTAC_STATUS` lists both tools; `VORTAC_DETECT DEBUG=1`
    shows each tool flip only on its own dock's strobe (detection also
    establishes the dock map used by tool changes).
-8. **Calibrate the dock position** (next section), then `SAVE_CONFIG`.
+9. **Calibrate the dock position** (next section), then `SAVE_CONFIG`.
+10. **Measure its Z offset**: `VORTAC_OFFSET_CAL TOOL=myTool SAVE=1`, then
+    `SAVE_CONFIG` (see `DOCS/print-calibration.html#offset-cal`).
 
 Why the `[mcu <name>]` section stays in the tool file: Klipper registers MCU
 pin chips before extras like `include_with` run — it cannot be injected.
@@ -155,8 +160,10 @@ MCU shutdown).
 - **Extruder switching** is automatic: the manager runs `ACTIVATE_EXTRUDER`
   with the tool's injected `extruder_name` on every tool change.
 - **FLAT / TILT** of the gantry around dock approach is automatic.
-- **Per-tool offsets** → `gcode_offset_x/y/z` on `[vortac_tool <name>]`;
-  manager applies them via `SET_GCODE_OFFSET` on every tool change.
+- **Per-tool offsets** → `nozzle_offset_x/y/z` on `[vortac_tool <name>]`
+  (nozzle relative to the probe); the manager applies
+  `nozzle_offset − [probe] x/y_offset` via `SET_GCODE_OFFSET` on every tool
+  change and moves the bed mesh lookup along. `VORTAC_OFFSET_CAL` measures Z against a fixed sensor.
 
 ## Homing, QGL & probing — the gantry workflow
 
@@ -239,6 +246,8 @@ SAVE_CONFIG
 | `VORTAC_SENSE_STATUS` | manager | raw cached dock/grab sense pin states per tool |
 | `VORTAC_SENSE_MONITOR [DURATION=s]` | manager | poll sense states live, report transitions |
 | `VORTAC_DOCK_STROBE DOCK=dockN VALUE=0..1` | manager | manually set one dock strobe channel (debug) |
+| `VORTAC_OFFSET_CAL [TOOL=<name>\|ALL] [SAVE=1] [SENSOR=<name>]` | offset_cal | measure tool Z offsets on the sensor (cold, homed, QGL); `SAVE=1` applies them, then `SAVE_CONFIG` |
+| `VORTAC_OFFSET_CAL_SAVE_BABYSTEP [SENSOR=<name>]` | offset_cal | fold the held (measured) tool's first-layer babystep into K and every measured tool's Z offset (run during the print) |
 | `VORTAC_CALIBRATE [DIR=cw\|ccw\|both]` | grabber | populate AS5047D LUT (default: both directions, reports backlash) |
 | `VORTAC_SET_ZERO` | grabber | set zero offset to current angle |
 | `VORTAC_MOVE TARGET=deg [MODE=shortest\|cw\|ccw]` | grabber | closed-loop angle move |

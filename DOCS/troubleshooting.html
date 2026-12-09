@@ -443,6 +443,49 @@ fix.</p>
 </details>
 
 <details class="fold">
+  <summary>Klipper refuses to start over tool offsets or the probe <code>z_offset</code></summary>
+  <div class="fold-body">
+    <p><strong>Cause:</strong> the offset model changed &mdash; tool offsets are now relative to
+    the probe. Typical messages: <code>[probe] z_offset must be 0</code>,
+    <code>gcode_offset_x is no longer supported</code>, or
+    <code>Option 'nozzle_offset_x' … must be specified</code>.</p>
+    <p><strong>Fix:</strong> follow <a href="print-calibration.html#migration">Print Calibration
+    → Migrating</a>; a new tool needs rough <code>nozzle_offset_x/y/z</code> in its
+    <code>overrides:</code>. A message starting with <code>[vortac_offset_cal …]</code> concerns
+    the Z sensor: see its <a href="print-calibration.html#offset-cal-trouble">troubleshooting
+    table</a>.</p>
+  </div>
+</details>
+
+<details class="fold">
+  <summary><code>SET_GCODE_OFFSET</code> refused / <code>PROBE_CALIBRATE</code> disabled</summary>
+  <div class="fold-body">
+    <p><strong>Cause:</strong> with a tool held, the G-code Z offset <em>is</em> the tool's
+    whole Z offset (several mm). A change that would drop more than 1&nbsp;mm below it (2.5&nbsp;mm while K is untuned) &mdash; a
+    UI "clear Z offset", a restored state from an empty carriage &mdash; would drive the nozzle
+    into the bed and is refused (<a href="modules.html#offset-guard">offset guard</a>).
+    <code>PROBE_CALIBRATE</code> would write a probe <code>z_offset</code>, which must stay 0.
+    (The UI's "save Z offset" button is not refused: <code>Z_OFFSET_APPLY_PROBE</code> /
+    <code>_ENDSTOP</code> fold the babystep into K.)</p>
+    <p><strong>Fix:</strong> babystep with <code>Z_ADJUST</code>, reset with
+    <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code>. Tool Z offsets come from
+    <code>VORTAC_OFFSET_CAL</code>, a first-layer babystep is folded with
+    <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (<a href="print-calibration.html#offset-cal">Print
+    Calibration</a>).</p>
+  </div>
+</details>
+
+<details class="fold">
+  <summary><code>VORTAC_OFFSET_CAL</code> refuses or stops</summary>
+  <div class="fold-body">
+    <p>Every message, with cause and fix, is in the
+    <a href="print-calibration.html#offset-cal-trouble">sensor troubleshooting table</a>. The
+    common ones: a tool is still warm (heater off, below 50&nbsp;°C), no QGL since the last
+    home, or a rough <code>nozzle_offset_z</code> more than <code>search_range</code> off.</p>
+  </div>
+</details>
+
+<details class="fold">
   <summary><code>VORTAC_DOCK_CAL_SAVE</code> / <code>VORTAC_DOCK_SAVE_POS</code> refuses</summary>
   <div class="fold-body">
     <ul>

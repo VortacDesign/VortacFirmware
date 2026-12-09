@@ -196,9 +196,11 @@ class VortacQglState:
                 self.saved_mesh = mesh
                 bed_mesh.set_mesh(None)
         # Unconditional: whatever the offset was, dock moves run on zero.
+        # The frame flips first: vortac_manager's offset guard lets a zero
+        # offset through only in the dock frame.
+        self.frame = "dock"
         self.gcode.run_script_from_command(
             'SET_GCODE_OFFSET X=0 Y=0 Z=0 MOVE=0')
-        self.frame = "dock"
         if gcmd is not None:
             gcmd.respond_info(
                 "vortac_qgl_state: dock frame — mesh %s, gcode offset "
@@ -311,6 +313,12 @@ class VortacQglState:
         # actually back on the bed reference. Runs on every path so a toggle
         # out of an aborted dock operation still recovers the print frame.
         self.restore_print_frame(gcmd)
+        # A held tool must not reach the print frame on zero offsets (after an
+        # aborted change, or a tool declared while in the dock frame): Z0 is
+        # the probe trigger, so that is its whole Z offset into the bed.
+        manager = self.printer.lookup_object('vortac_manager', None)
+        if manager is not None:
+            manager.apply_held_tool_offsets()
 
     cmd_VORTAC_QGL_STATUS_help = (
         "Report current vortac_qgl_state: hooked? state, stored_deltas, speed")
