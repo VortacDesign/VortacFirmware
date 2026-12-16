@@ -452,7 +452,7 @@ fix.</p>
     <p><strong>Fix:</strong> follow <a href="print-calibration.html#migration">Print Calibration
     → Migrating</a>; a new tool needs rough <code>nozzle_offset_x/y/z</code> in its
     <code>overrides:</code>. A message starting with <code>[vortac_offset_cal …]</code> concerns
-    the Z sensor: see its <a href="print-calibration.html#offset-cal-trouble">troubleshooting
+    an offset sensor: see its <a href="print-calibration.html#offset-cal-trouble">troubleshooting
     table</a>.</p>
   </div>
 </details>
@@ -481,7 +481,8 @@ fix.</p>
     <p>Every message, with cause and fix, is in the
     <a href="print-calibration.html#offset-cal-trouble">sensor troubleshooting table</a>. The
     common ones: a tool is still warm (heater off, below 50&nbsp;°C), no QGL since the last
-    home, or a rough <code>nozzle_offset_z</code> more than <code>search_range</code> off.</p>
+    home, a rough <code>nozzle_offset_z</code> more than <code>search_range</code> off, or (XY)
+    a nozzle that came down on the Nudge pin because its XY guess is too far off.</p>
   </div>
 </details>
 

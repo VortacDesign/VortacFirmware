@@ -128,10 +128,12 @@ chips before extras run.</p>
       set via include_with overrides. The old <code>gcode_offset_*</code> keys are refused with
       the conversion rule, so an unconverted tool file stops klippy instead of crashing the
       nozzle. A <code>measured_offset_z</code> (SAVE_CONFIG block, written by
-      <a href="#vortac-offset-cal">vortac_offset_cal</a>) wins over the rough Z. Ghost sections
-      need no offsets (they default to 0). Exposed in the status as
-      <code>nozzle_offset_x/y</code>, the effective <code>gcode_offset_x/y/z</code> and
-      <code>measured_offset_z</code> (<code>None</code> until measured).</li>
+      <a href="#vortac-offset-cal">vortac_offset_cal</a>) wins over the rough Z, a
+      <code>measured_offset_x</code>/<code>_y</code> pair over the rough X/Y (one without the
+      other is a config error). Ghost sections need no offsets (they default to 0). Exposed in
+      the status as the effective <code>nozzle_offset_x/y</code> and
+      <code>gcode_offset_x/y/z</code>, and <code>measured_offset_x/y/z</code> (<code>None</code>
+      until measured).</li>
   <li><strong>Per-dock storage:</strong> <code>params_&lt;dock&gt;_&lt;x|y|z&gt;</code>
       (persisted via <code>configfile.set</code> + SAVE_CONFIG; keyed by tool NAME, so calibration
       survives renumbering). Manager-facing API: <code>get_dock_pos(dock, axis)</code>,
@@ -658,33 +660,55 @@ change that aborts between the two still re-applies it on the next attempt.</p>
 </ul>
 
 <h2 id="vortac-offset-cal">vortac_offset_cal — [vortac_offset_cal &lt;name&gt;]</h2>
-<p>Measures tool Z offsets against a fixed contact sensor (first: a Sexbolt switch). One section
-per sensor; the first one is the default, others are picked with <code>SENSOR=&lt;name&gt;</code>.
-Setup, procedure and every error message: <a href="print-calibration.html#offset-cal">Print
-Calibration &rarr; Measuring Z with the sensor</a>.</p>
+<p>Measures tool offsets against fixed contact sensors. One section per sensor; <code>axes</code>
+says what it measures &mdash; <code>z</code> (a Sexbolt switch), <code>xy</code> (a Nudge pin
+touched from the side) or <code>xyz</code> (one Nudge for both) &mdash; and each axis has at most
+one sensor (checked at connect). The first section registers the commands; they run across all
+sensors. Setup, procedure and every error message: <a href="print-calibration.html#offset-cal">Print
+Calibration &rarr; Measuring Z</a> and <a href="print-calibration.html#offset-cal-xy">XY with the
+sensor</a>.</p>
 <ul>
+  <li><strong>One run, one pickup per tool:</strong> P on the Z sensor (empty carriage), then per
+      tool N on the Z sensor and the centre on the XY sensor. After each sensor the toolhead goes
+      back up to that sensor's <code>safe_z</code>, so travel between sensors runs at the higher
+      of both. <code>AXES=</code> limits the run; XY without Z needs measured Z offsets.</li>
+  <li><strong>XY principle:</strong> nozzle XY offset <code>= C &minus; position XY</code>, C = pin
+      centre in toolhead coordinates, the mean of two opposite touches per axis (X at the guess,
+      then Y at the corrected X &mdash; chord midpoints lie on the centre line). No K: an error in
+      <code>position</code> X/Y is common to every tool. Touch height = pin top &minus;
+      <code>approach_depth</code>; pin top = <code>position</code> Z + the tool's Z offset (the
+      fresh one when Z was measured in the same run) on an <code>xy</code> sensor, the measured N
+      on an <code>xyz</code> sensor. Saved through the manager's <code>set_tool_offset_xy</code>
+      (writes <code>measured_offset_x/y</code>, moves a held tool's live offset by the delta; the
+      mesh lookup follows through the <code>SET_GCODE_OFFSET</code> hook).</li>
+  <li><strong>XY motion:</strong> per side: travel at <code>safe_z</code> to
+      <code>approach_distance</code> beside the guess, a guarded descent to the touch height
+      (a <code>HomingMove</code> with <code>check_triggered=False</code>: stopping early means the
+      nozzle came down on the pin &rarr; error), a sweep towards the opposite start point until
+      the pin fires (<code>probing_move</code> on X or Y, fast then <code>samples</code> slow
+      touches with lateral <code>retract_dist</code> back-offs, median, spread check). The XY
+      sensor's endstop carries the X, Y (CoreXY: A and B) and Z steppers.</li>
   <li><strong>Principle:</strong> <code>P</code> = probe trigger on the sensor head (empty
       carriage), <code>N</code> = nozzle trigger on the sensor switch, Z offset
       <code>= N &minus; P + K</code>. <code>K</code> = <code>trigger_compensation</code>, set by
       folding a babystep, stored in the SAVE_CONFIG block only. P is measured once per run and
       not stored, so P and N always come from the same run.</li>
-  <li><strong>Mechanic:</strong> the switch is an MCU endstop on all Z steppers (also listed by
+  <li><strong>Z mechanic:</strong> the switch is an MCU endstop on all Z steppers (also listed by
       <code>QUERY_ENDSTOPS</code> as <code>vortac_&lt;name&gt;</code>); P uses the probe's own
       MCU endstop directly. Both go through the homing module's <code>probing_move</code>, in raw
       toolhead coordinates (<code>toolhead.manual_move</code>), so mesh and G-code offset take no
-      part. Going direct skips the probe's activate/deactivate G-code &mdash; fine for the fixed
+      part. P is touched at <code>probe_position</code> (default <code>position</code> X/Y). Going direct skips the probe's activate/deactivate G-code &mdash; fine for the fixed
       carriage probe, not for a deployable one. No probe session is opened, so the probe guard
       (<code>_ensure_no_tool_for_probing</code>) is called explicitly before P.</li>
-  <li><strong>Motion:</strong> up to <code>safe_z</code> if lower, XY travel, down to
+  <li><strong>Z motion:</strong> up to <code>safe_z</code> if lower, XY travel, down to
       <code>safe_z</code>, then an armed descent at <code>speed</code> to the bottom of the search
-      window (<code>expected &plusmn; search_range</code>; a trigger above the window is an
-      error), then <code>samples</code> slow touches at <code>probe_speed</code> with
+      window (<code>expected &plusmn; search_range</code>), then <code>samples</code> slow touches at <code>probe_speed</code> with
       <code>retract_dist</code> lifts at <code>lift_speed</code>. Median result; spread above
-      <code>sample_tolerance</code> is an error. Expected height: probe <code>position</code> Z;
+      <code>sample_tolerance</code> is an error, so is a median above the window. Expected height: probe <code>position</code> Z;
       nozzle <code>P + Z offset &minus; K</code> (K only for measured tools &mdash; a CAD <code>nozzle_offset_z</code> carries none), at <code>position</code> X/Y +
       <code>nozzle_offset_x/y</code>. Right after P the <code>safe_z</code> rule is checked again
       with the real P for every requested tool.</li>
-  <li><strong>Tool handling:</strong> parks a held tool, measures P, picks every requested tool
+  <li><strong>Tool handling:</strong> parks a held tool and measures P (only when Z is measured), picks every requested tool
       cold (<code>cold_pickup</code> on the manager: no heat, no prime, no activate hook; a
       pending park retract stays recorded for the next normal pickup) and, on success, restores
       the carriage it started with (a held tool that was itself measured stays cold; an
@@ -695,10 +719,11 @@ Calibration &rarr; Measuring Z with the sensor</a>.</p>
       <code>TOOL=a,b</code> = the listed tools in that order; no <code>TOOL</code> = the held tool.
       Refuses while printing with a tool held (an empty carriage during a print is
       <code>PRINT_START</code>, before anything is printed &mdash; that is where it runs), unhomed, without QGL (or in
-      the dock frame), or with a measured tool heating or above 50&nbsp;°C. Results are applied
+      the dock frame), or with a measured tool heating or above 50&nbsp;°C. Z results are applied
       through the manager's <code>set_tool_offset_z</code> (writes
       <code>measured_offset_z</code>), which keeps the live offset of a held tool in step.</li>
-  <li><strong>Babystep fold</strong> (<code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>): needs a held,
+  <li><strong>Babystep fold</strong> (<code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>, runs on the Z
+      sensor): needs a held,
       measured tool (<code>measured_offset_z</code> set) in the print frame with its offsets
       applied. <code>b</code> = live Z offset &minus; the
       held tool's Z offset; refused above &plusmn;1&nbsp;mm (&plusmn;2.5&nbsp;mm while K is untuned). <code>K += b</code>, and the Z offset of every
@@ -706,10 +731,12 @@ Calibration &rarr; Measuring Z with the sensor</a>.</p>
       included, so they come back consistent. Unmeasured tools
       keep their rough <code>nozzle_offset_z</code>. The held tool's live offset already
       contains <code>b</code> and stays as it is.</li>
-  <li><strong>Checks at startup:</strong> <code>safe_z &gt; position Z + search_range</code> (config
-      load); then at <code>klippy:connect</code>: <code>[vortac_manager]</code> present, probe and
-      sensor endstops usable (have Z steppers), <code>position</code> X/Y and every available
-      tool's <code>position + nozzle_offset_x/y</code> inside the X/Y limits,
+  <li><strong>Checks at startup:</strong> Z sensor: <code>safe_z &gt; position Z + search_range</code> (config
+      load); then at <code>klippy:connect</code>: <code>[vortac_manager]</code> present, one sensor
+      per axis, probe (Z sensor only) and sensor endstops usable (have steppers),
+      <code>probe_position</code> and every available tool's <code>position + nozzle_offset_x/y</code>
+      (XY sensor: all four start points <code>&plusmn; approach_distance</code>) inside the X/Y
+      limits, the XY touch height not below the Z minimum,
       <code>position Z &minus; search_range</code> not below the Z minimum, every tool's window top
       (<code>position Z + Z offset &minus; K + search_range</code>, K only for measured tools) below <code>safe_z</code>, and
       <code>safe_z</code> not above the Z maximum. Any failure is a config error.</li>
@@ -719,15 +746,17 @@ Calibration &rarr; Measuring Z with the sensor</a>.</p>
 <thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>pin</code></td><td>required</td><td>sensor switch pin (endstop syntax: <code>^</code> pull-up, <code>!</code> invert)</td></tr>
-<tr><td><code>axes</code></td><td><code>z</code></td><td>what the sensor measures; only <code>z</code> so far</td></tr>
-<tr><td><code>position</code></td><td>required</td><td>X, Y: machine (toolhead) coordinates with no tool held and the probe exactly over the sensor centre; Z: the rough height the probe triggers at on it. Each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code></td></tr>
+<tr><td><code>axes</code></td><td><code>z</code></td><td>what the sensor measures: <code>z</code>, <code>xy</code> or <code>xyz</code>; one sensor per axis</td></tr>
+<tr><td><code>position</code></td><td>required</td><td>X, Y: machine (toolhead) coordinates with no tool held and the probe exactly over the sensor centre (the XY reference). Z: Z sensor &mdash; the rough height the probe triggers at on it; <code>xy</code> sensor &mdash; the pin top in the probe frame (toolhead Z where a measured nozzle touches it minus that tool's Z offset, &plusmn;0.3&nbsp;mm). Each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code></td></tr>
+<tr><td><code>probe_position</code></td><td><code>position</code> X, Y</td><td>Z sensors only: where the probe touches for P (a rigid part of the sensor; K takes the height difference)</td></tr>
+<tr><td><code>approach_distance</code> / <code>approach_depth</code></td><td><code>5.0</code> / <code>1.0</code></td><td>XY sensors only: start of the side touches beside the centre guess / nozzle tip below the pin top (mm)</td></tr>
 <tr><td><code>safe_z</code></td><td>required</td><td>travel height to and above the sensor; must lie above every search window (see startup checks)</td></tr>
 <tr><td><code>search_range</code></td><td><code>2.0</code></td><td>trigger window &plusmn; around the expected height (mm, &gt; 0)</td></tr>
-<tr><td><code>speed</code> / <code>probe_speed</code></td><td><code>5</code> / <code>1</code></td><td>armed fast descent / slow sample touches (mm/s)</td></tr>
+<tr><td><code>speed</code> / <code>probe_speed</code></td><td><code>5</code> / <code>1</code></td><td>armed fast descent or sweep (also the guarded descent beside an XY pin) / slow sample touches (mm/s)</td></tr>
 <tr><td><code>travel_speed</code> / <code>lift_speed</code></td><td><code>150</code> / <code>10</code></td><td>travel to and above the sensor (Z clamped to <code>max_z_velocity</code>) / short retracts between samples (mm/s)</td></tr>
-<tr><td><code>retract_dist</code></td><td><code>1.0</code></td><td>lift between samples (mm)</td></tr>
+<tr><td><code>retract_dist</code></td><td><code>1.0</code></td><td>back-off between samples, up for Z, sideways for XY (mm)</td></tr>
 <tr><td><code>samples</code> / <code>sample_tolerance</code></td><td><code>3</code> / <code>0.02</code></td><td>touches per measurement (&ge; 1, median used) / allowed spread (mm)</td></tr>
-<tr><td><code>trigger_compensation</code></td><td><code>2.0</code> until tuned</td><td>K &mdash; SAVE_CONFIG block only, never in the file. Untuned it is a built-in 2.0&nbsp;mm (first layer high, never in the bed); the first fold sets it. The search window leaves K out for tools never measured &mdash; their CAD <code>nozzle_offset_z</code> carries none.</td></tr>
+<tr><td><code>trigger_compensation</code></td><td><code>2.0</code> until tuned</td><td>Z sensors only. K &mdash; SAVE_CONFIG block only, never in the file. Untuned it is a built-in 2.0&nbsp;mm (first layer high, never in the bed); the first fold sets it. The search window leaves K out for tools never measured &mdash; their CAD <code>nozzle_offset_z</code> carries none.</td></tr>
 </tbody>
 </table>
 </div>

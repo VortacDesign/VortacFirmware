@@ -170,9 +170,6 @@ class VortacTool:
             return config.getfloat(key, 0.0)
         self.nozzle_offset_x = offset('x')
         self.nozzle_offset_y = offset('y')
-        probe_x, probe_y = _probe_xy_offset(config)
-        self.gcode_offset_x = self.nozzle_offset_x - probe_x
-        self.gcode_offset_y = self.nozzle_offset_y - probe_y
         self.gcode_offset_z = offset('z')
         # A sensor measurement (vortac_offset_cal) wins over the rough value.
         # Lives in the SAVE_CONFIG block only — no template provides it, so
@@ -180,6 +177,19 @@ class VortacTool:
         self.measured_offset_z = config.getfloat('measured_offset_z', None)
         if self.measured_offset_z is not None:
             self.gcode_offset_z = self.measured_offset_z
+        self.measured_offset_x = config.getfloat('measured_offset_x', None)
+        self.measured_offset_y = config.getfloat('measured_offset_y', None)
+        if (self.measured_offset_x is None) != (self.measured_offset_y is None):
+            raise config.error(
+                f"vortac_tool {self.tool_id}: measured_offset_x and "
+                f"measured_offset_y come as a pair (VORTAC_OFFSET_CAL writes "
+                f"both) — delete the single one from the SAVE_CONFIG block")
+        if self.measured_offset_x is not None:
+            self.nozzle_offset_x = self.measured_offset_x
+            self.nozzle_offset_y = self.measured_offset_y
+        self.probe_x, self.probe_y = _probe_xy_offset(config)
+        self.gcode_offset_x = self.nozzle_offset_x - self.probe_x
+        self.gcode_offset_y = self.nozzle_offset_y - self.probe_y
 
         # Per-dock hooked/engage positions: params_<dock>_x|y|z
         self.dock_positions = _parse_dock_positions(config)
@@ -259,6 +269,18 @@ class VortacTool:
         self.measured_offset_z = value
         self.gcode_offset_z = value
 
+    def set_measured_offset_xy(self, x, y):
+        """Persist a measured XY nozzle offset (user runs SAVE_CONFIG). Only
+        call through vortac_manager.set_tool_offset_xy, which keeps the live
+        gcode offset consistent."""
+        cfg = self.printer.lookup_object('configfile')
+        cfg.set(self.name, 'measured_offset_x', f'{x:.4f}')
+        cfg.set(self.name, 'measured_offset_y', f'{y:.4f}')
+        self.measured_offset_x = self.nozzle_offset_x = x
+        self.measured_offset_y = self.nozzle_offset_y = y
+        self.gcode_offset_x = x - self.probe_x
+        self.gcode_offset_y = y - self.probe_y
+
     # --------------------------------------------------------------------
     # Status (for Mainsail/Fluidd dashboards and templates)
     # --------------------------------------------------------------------
@@ -278,6 +300,8 @@ class VortacTool:
             'gcode_offset_x': self.gcode_offset_x,
             'gcode_offset_y': self.gcode_offset_y,
             'gcode_offset_z': self.gcode_offset_z,
+            'measured_offset_x': self.measured_offset_x,
+            'measured_offset_y': self.measured_offset_y,
             'measured_offset_z': self.measured_offset_z,
             # Whether this tool overrides the manager's shared hooks
             'has_activate_gcode': self.tool_activate_gcode is not None,

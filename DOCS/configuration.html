@@ -334,8 +334,8 @@ T0                   # manager: FLAT -> fetch -> TILT, applies offsets
       manager applies <code>nozzle_offset &minus; [probe] x/y_offset</code> via
       <code>SET_GCODE_OFFSET</code> on every tool change and moves the bed mesh lookup along
       (<code>BED_MESH_OFFSET</code>). Rough values go into each tool's <code>overrides:</code>;
-      the Z offset is then measured with <code>VORTAC_OFFSET_CAL</code> against an optional
-      <code>[vortac_offset_cal &lt;name&gt;]</code> sensor (see
+      Z and XY are then measured with <code>VORTAC_OFFSET_CAL</code> against optional
+      <code>[vortac_offset_cal &lt;name&gt;]</code> sensors (see
       <a href="print-calibration.html#offset-cal">Print Calibration</a>).</li>
 </ul>
 

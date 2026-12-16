@@ -794,7 +794,8 @@ class VortacManager:
             # its first babystep may come down further.
             margin = max([margin] + [
                 oc.offset_limit() for _, oc in
-                self.printer.lookup_objects('vortac_offset_cal')])
+                self.printer.lookup_objects('vortac_offset_cal')
+                if oc.measures_z])
         floor = tool.gcode_offset_z - margin
         if new_z < floor:
             raise gcmd.error(
@@ -888,6 +889,20 @@ class VortacManager:
                 and self.offsets_applied and abs(delta) > 1e-9):
             self.printer.lookup_object('gcode').run_script_from_command(
                 f'SET_GCODE_OFFSET Z_ADJUST={delta:.6f} MOVE=0')
+
+    def set_tool_offset_xy(self, tool, x, y):
+        """The one way to change a tool's XY nozzle offset at runtime
+        (persisted, SAVE_CONFIG writes it). Like set_tool_offset_z, a held
+        tool's live offset moves by the same delta; the mesh lookup follows
+        through the SET_GCODE_OFFSET hook."""
+        dx = x - tool.nozzle_offset_x
+        dy = y - tool.nozzle_offset_y
+        tool.set_measured_offset_xy(x, y)
+        if (tool is self.current_tool and self.offsets_applied
+                and (abs(dx) > 1e-9 or abs(dy) > 1e-9)):
+            self.printer.lookup_object('gcode').run_script_from_command(
+                f'SET_GCODE_OFFSET X_ADJUST={dx:.6f} Y_ADJUST={dy:.6f} '
+                f'MOVE=0')
 
     def change_tool(self, target, gcmd):
         """Python API: switch to `target` (None = empty carriage)."""
