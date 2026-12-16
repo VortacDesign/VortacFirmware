@@ -149,7 +149,7 @@ class VortacOffsetCal:
                 'VORTAC_OFFSET_CAL', self.cmd_VORTAC_OFFSET_CAL,
                 desc="Measure tool offsets on the offset sensors "
                      "[TOOL=<name>[,<name>...]|ALL] [AXES=z|xy|xyz] "
-                     "[SAVE=1]")
+                     "[SAVE=1] [END_TOOL=<name>]")
             gcode.register_command(
                 'VORTAC_OFFSET_CAL_SAVE_BABYSTEP',
                 self.cmd_VORTAC_OFFSET_CAL_SAVE_BABYSTEP,
@@ -269,6 +269,7 @@ class VortacOffsetCal:
         mgr = self.manager
         z_s, xy_s = self._run_sensors(gcmd)
         tools = self._resolve_tools(gcmd)
+        end_tool = self._resolve_end_tool(gcmd, tools)
         save = gcmd.get_int('SAVE', 0, minval=0, maxval=1)
         self._check_ready(gcmd, tools)
         if xy_s is not None and not xy_s.measures_z and z_s is None:
@@ -328,11 +329,15 @@ class VortacOffsetCal:
             # Report (and save) before restoring the carriage: a failing
             # tool change must not throw the measurements away.
             self._report(gcmd, z_s, xy_s, p, results, save)
-            # A measured start tool was cold (checked above) and stays cold;
-            # an unmeasured one gets its normal pickup.
-            mgr.cold_pickup = start_tool in tools
-            if mgr.current_tool is not start_tool:
-                mgr.change_tool(start_tool, gcmd)
+            # Without END_TOOL the carriage goes back to what it started
+            # with: a measured start tool was cold (checked above) and stays
+            # cold, an unmeasured one gets its normal pickup. END_TOOL was
+            # measured last and simply stays on, cold; its T<n> completes
+            # the pickup — away from the sensor, not dripping onto it here.
+            if end_tool is None:
+                mgr.cold_pickup = start_tool in tools
+                if mgr.current_tool is not start_tool:
+                    mgr.change_tool(start_tool, gcmd)
         except Exception:
             # Leave the offsets untouched and get away from the sensor; the
             # original error is the one that matters.
@@ -610,6 +615,21 @@ class VortacOffsetCal:
         if not tools:
             raise gcmd.error("TOOL= names no tool")
         return tools
+
+    def _resolve_end_tool(self, gcmd, tools):
+        """END_TOOL=<name>: one of the measured tools, moved to the end of
+        `tools` so the run finishes holding it."""
+        arg = gcmd.get('END_TOOL', None)
+        if arg is None:
+            return None
+        tool = self.manager._get_tool(arg, gcmd)
+        if tool not in tools:
+            raise gcmd.error(
+                f"END_TOOL={tool.tool_id} is not among the measured tools "
+                f"(TOOL=)")
+        tools.remove(tool)
+        tools.append(tool)
+        return tool
 
     def _check_ready(self, gcmd, tools):
         mgr = self.manager

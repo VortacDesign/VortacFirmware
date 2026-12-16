@@ -374,9 +374,10 @@ drop the <code>.example</code>, and include it <em>after</em> <code>tools.cfg</c
       already ran it at startup) &mdash; before anything picks a tool up.</li>
   <li>Bed to temperature, every nozzle off. Levelling and meshing need no hot nozzle, so no tool
       oozes or burns filament in its dock while the machine probes.</li>
-  <li><code>QUAD_GANTRY_LEVEL</code> → (with offset sensors) <code>VORTAC_OFFSET_CAL</code> for
-      the tools in <code>USED=</code>, cold, everything the sensors cover (Z, plus XY with an XY
-      sensor) → <code>BED_MESH_*</code>, all with an empty carriage.
+  <li><code>QUAD_GANTRY_LEVEL</code> → <code>BED_MESH_*</code> with an empty carriage → (with
+      offset sensors) <code>VORTAC_OFFSET_CAL</code> for the tools in <code>USED=</code>, cold,
+      everything the sensors cover (Z, plus XY with an XY sensor), ending with the starting tool
+      kept on the carriage (<code>END_TOOL</code>) → away from the sensor to the prime line.
       <strong>No <code>G28 Z</code> after QGL</strong> — that would reset the gantry to flat
       and throw the levelling away.</li>
   <li><code>T&lt;n&gt;</code>, which heats the starting tool to its print temperature and waits,

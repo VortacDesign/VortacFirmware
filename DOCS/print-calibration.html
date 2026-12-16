@@ -574,8 +574,13 @@ measured Z offset, and a tool measured later gets K automatically.</p>
 
 <h4 id="offset-cal-print-start">Before every print</h4>
 <p><code>PRINT_START</code> (from <code>macros.example.cfg</code>) measures the
-tools a print uses right after <code>QUAD_GANTRY_LEVEL</code>, before the mesh:</p>
-<pre><code>VORTAC_OFFSET_CAL TOOL=stealthOne,miniGrey SAVE=1</code></pre>
+tools a print uses after <code>QUAD_GANTRY_LEVEL</code> and the mesh:</p>
+<pre><code>QUAD_GANTRY_LEVEL
+BED_MESH_CALIBRATE
+VORTAC_OFFSET_CAL TOOL=stealthOne,miniGrey END_TOOL=miniGrey SAVE=1
+G1 X… Y… F6000      ; away from the sensor, to the prime line
+M400                ; arrived before anything heats
+T1                  ; miniGrey is already held: heat, prime, activate</code></pre>
 <ul>
   <li><strong>Which tools:</strong> the slicer passes <code>USED=</code>, one
       <code>true</code>/<code>false</code> per extruder (Orca: <code>USED={is_extruder_used[0]},{is_extruder_used[1]}</code>,
@@ -583,12 +588,18 @@ tools a print uses right after <code>QUAD_GANTRY_LEVEL</code>, before the mesh:<
       measured; without <code>USED=</code> only the starting tool is.</li>
   <li><strong>Cold:</strong> <code>PRINT_START</code> switches every nozzle off first and waits
       (<code>TEMPERATURE_WAIT … MAXIMUM=49</code>) until each measured nozzle is below the
-      50&nbsp;°C limit &mdash; it only takes time right after a previous print.</li>
+      50&nbsp;°C limit &mdash; it only takes time right after a previous print, and the mesh runs
+      first, so most of it is hidden there.</li>
   <li><strong>Applied, not persisted:</strong> <code>SAVE=1</code> applies the new offsets to this
       print. They stay pending for the next <code>SAVE_CONFIG</code>; nothing has to be saved for
       the print itself.</li>
+  <li><strong>The starting tool stays on:</strong> <code>END_TOOL</code> measures it last and
+      leaves it on the carriage, cold &mdash; no park and re-pick. It heats only after the move
+      away from the sensor, so nothing drips onto the sensor; <code>T&lt;n&gt;</code> completes its
+      pickup without moving.</li>
   <li><strong>A failed measurement stops the print start</strong> (samples scatter, no trigger) &mdash;
-      before the mesh, with nothing printed. Clean the nozzle and start again.</li>
+      after the mesh, with nothing printed. Clean the nozzle and start again; the tool still on
+      the carriage is parked by the next <code>PRINT_START</code>.</li>
   <li><strong>Off switch:</strong> <code>variable_offset_cal: 0</code> in
       <code>_VORTAC_PRINT_VARS</code>. Without a <code>[vortac_offset_cal]</code> section the step is
       skipped. About a minute per tool.</li>

@@ -246,7 +246,7 @@ SAVE_CONFIG
 | `VORTAC_SENSE_STATUS` | manager | raw cached dock/grab sense pin states per tool |
 | `VORTAC_SENSE_MONITOR [DURATION=s]` | manager | poll sense states live, report transitions |
 | `VORTAC_DOCK_STROBE DOCK=dockN VALUE=0..1` | manager | manually set one dock strobe channel (debug) |
-| `VORTAC_OFFSET_CAL [TOOL=<name>[,<name>...]\|ALL] [AXES=z\|xy\|xyz] [SAVE=1]` | offset_cal | measure tool offsets on the offset sensors — Z (Sexbolt) and/or XY (Nudge), one pickup per tool (cold, homed, QGL, empty carriage when printing — PRINT_START runs it for the tools in `USED=`); `SAVE=1` applies them, then `SAVE_CONFIG` |
+| `VORTAC_OFFSET_CAL [TOOL=<name>[,<name>...]\|ALL] [AXES=z\|xy\|xyz] [SAVE=1] [END_TOOL=<name>]` | offset_cal | measure tool offsets on the offset sensors — Z (Sexbolt) and/or XY (Nudge), one pickup per tool (cold, homed, QGL, empty carriage when printing — PRINT_START runs it for the tools in `USED=`); `SAVE=1` applies them, then `SAVE_CONFIG`; `END_TOOL` keeps that tool on the carriage, cold, until its `T<n>` |
 | `VORTAC_OFFSET_CAL_PIN_TOP` | offset_cal | XY sensor setup: prints its `position` Z while a held, Z-measured nozzle just triggers the pin |
 | `VORTAC_OFFSET_CAL_SAVE_BABYSTEP` | offset_cal | fold the held (measured) tool's first-layer babystep into K and every measured tool's Z offset (run during the print) |
 | `VORTAC_CALIBRATE [DIR=cw\|ccw\|both]` | grabber | populate AS5047D LUT (default: both directions, reports backlash) |

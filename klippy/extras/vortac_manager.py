@@ -453,6 +453,12 @@ class VortacManager:
         # Set by vortac_offset_cal while it measures: pickups stay cold (no
         # heat-up, no prime) so no ooze ends up on the measured nozzle tip.
         self.cold_pickup = False
+        # The held tool while it is picked up but not activated (a cold pickup
+        # for offset calibration, or a change that failed before its last
+        # steps): no deactivate hook when it is parked, and a T<n> on it
+        # completes the pickup (heat, prime, activate hook) instead of doing
+        # nothing.
+        self.cold_tool = None
 
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command(
@@ -864,6 +870,7 @@ class VortacManager:
         carried into the next pickup as a live adjustment."""
         tool = self.current_tool
         self.current_tool = None
+        self.cold_tool = None
         if tool is None or not self.offsets_applied:
             return
         self.offsets_applied = False
@@ -1554,6 +1561,7 @@ class VortacManager:
                     # homing_origin (if anything) holds the offsets of the
                     # tool we THOUGHT was held — not this one's.
                     self.offsets_applied = False
+                    self.cold_tool = None
                 self.current_tool = self.tools[grabbed_ids[0]]
                 self._assign_park_dock(self.current_tool, detected, gcmd)
                 # A restart resets Klipper's active extruder to the primary
@@ -1795,8 +1803,15 @@ class VortacManager:
                 gcmd.respond_info(
                     f"Already on {tid} — re-applied its gcode offsets "
                     f"(previous change aborted before they were set)")
-                return
-            gcmd.respond_info(f"Already on {tid}")
+            else:
+                gcmd.respond_info(f"Already on {tid}")
+            if (target is not None and target is self.cold_tool
+                    and not self.cold_pickup):
+                # Kept on the carriage cold after an offset calibration, or
+                # a change that failed before its last steps: T<n> means
+                # "ready to print", so finish what the pickup skipped. A
+                # failure here leaves the flag set — T<n> again retries.
+                self._complete_pickup(target, gcmd)
             return
 
         gcode = self.printer.lookup_object('gcode')
@@ -1811,9 +1826,11 @@ class VortacManager:
         if self.current_tool is not None:
             # Hook first, module second: a wipe or purge in the hook needs
             # the nozzle still hot and still primed, which is exactly what
-            # _park_temperature_and_retract takes away.
-            self._render(self._hook(self.current_tool, 'deactivate'),
-                         tool=self.current_tool, dock=None, gcmd=gcmd)
+            # _park_temperature_and_retract takes away. A tool picked up cold
+            # was never activated — its hook would wipe or purge a cold tip.
+            if self.current_tool is not self.cold_tool:
+                self._render(self._hook(self.current_tool, 'deactivate'),
+                             tool=self.current_tool, dock=None, gcmd=gcmd)
             self._park_temperature_and_retract(self.current_tool, gcmd)
 
         # 2. Frame-flat geometry for dock approach. With [vortac_qgl_state]
@@ -1923,6 +1940,7 @@ class VortacManager:
             self.park_dock.pop(tid, None)
             # Parked: if the fetch below fails, we are holding nothing.
             self.current_tool = None
+            self.cold_tool = None
 
         # 4. Pick up the target tool from its current dock
         if target is not None:
@@ -1979,7 +1997,10 @@ class VortacManager:
         # the same frame the dock positions were taught in.
         self._retreat_from_dock()
 
+        # Held but not yet activated until _complete_pickup ran: if anything
+        # below fails, T<n> on it catches up instead of doing nothing.
         self.current_tool = target
+        self.cold_tool = target
 
         # 5. Bed-flat geometry for printing
         if self.qgl_state is not None:
@@ -2003,15 +2024,16 @@ class VortacManager:
             self.offsets_applied = True
             # Back in homing_origin — the debt is settled.
             self.pending_offset_adjust = (0.0, 0.0, 0.0)
-            # Module first, hook second: temperature is restored and the
-            # retract given back before anything user-defined runs, so a
-            # purge in the hook meets a hot, primed nozzle.
-            self._pickup_temperature_and_prime(target, gcmd)
-            # A cold pickup for offset calibration skips the hook too: a
-            # purge would fail cold, a wipe would drag the measured tip.
-            if not self.cold_pickup:
-                self._render(self._hook(target, 'activate'),
-                             tool=target, dock=None, gcmd=gcmd)
+            if self.cold_pickup:
+                # Offset calibration: no heat, no prime, no activate hook --
+                # nothing may ooze onto the tip that is about to be measured,
+                # a wipe would drag it. A pending park retract stays recorded
+                # for the completion; cold_tool stays set.
+                gcmd.respond_info(
+                    f"Vortac: {target.tool_id} picked up cold for offset "
+                    f"calibration")
+            else:
+                self._complete_pickup(target, gcmd)
         else:
             gcode.run_script_from_command(
                 f'SET_GCODE_OFFSET X={adjust[0]:.6f} Y={adjust[1]:.6f} '
@@ -2667,18 +2689,20 @@ class VortacManager:
                     f"Vortac: {tool.tool_id} parked, heater off "
                     f"(prints at {float(st.get('print_temp') or 0.0):.0f}C)")
 
+    def _complete_pickup(self, tool, gcmd):
+        """The last pickup steps: module first, hook second — temperature is
+        restored and the retract given back before anything user-defined
+        runs, so a purge in the hook meets a hot, primed nozzle. Also run
+        later, by T<n>, for a tool that was picked up cold and kept."""
+        self._pickup_temperature_and_prime(tool, gcmd)
+        self._render(self._hook(tool, 'activate'), tool=tool, dock=None,
+                     gcmd=gcmd)
+        self.cold_tool = None
+
     def _pickup_temperature_and_prime(self, tool, gcmd):
         """Runs as the tool arrives: back to print temperature, WAIT, undo
         the park retract. Called BEFORE tool_activate_gcode so a purge in
         that hook meets a hot, primed nozzle."""
-        if self.cold_pickup:
-            # Offset calibration: no heat, no prime -- nothing may ooze onto
-            # the nozzle tip that is about to be measured. A pending retract
-            # stays recorded and is given back at the next normal pickup.
-            gcmd.respond_info(
-                f"Vortac: {tool.tool_id} picked up cold for offset "
-                f"calibration")
-            return
         status = self._extruder_status(tool)
         if status is None:
             return
@@ -2872,6 +2896,7 @@ class VortacManager:
         # Manually declared — whatever homing_origin holds belongs to
         # another tool (or none).
         self.offsets_applied = False
+        self.cold_tool = None
         self._sync_active_extruder(self.current_tool, gcmd)
         self.apply_held_tool_offsets(gcmd)
         gcmd.respond_info(

@@ -223,7 +223,8 @@ catches the detectable leftovers.</p>
   <code>T&lt;n&gt;</code> for the held tool before going near the bed. The manager tracks whether the held tool's offsets are actually active
   (<code>offsets_applied</code>): after an abort the next change treats the whole remaining
   offset as live adjustment instead of mis-subtracting config values, re-issuing
-  <code>T&lt;n&gt;</code> for the already-held tool re-applies its offsets, and
+  <code>T&lt;n&gt;</code> for the already-held tool re-applies its offsets (and completes the
+  pickup of a tool the offset calibration left on the carriage cold), and
   <code>VORTAC_SET_CURRENT_TOOL</code> / <code>VORTAC_DETECT</code> reset the flag when they
   (re)declare the held tool.</p>
 </div>
@@ -719,10 +720,18 @@ sensor</a>.</p>
       with the real P for every requested tool.</li>
   <li><strong>Tool handling:</strong> parks a held tool and measures P (only when Z is measured), picks every requested tool
       cold (<code>cold_pickup</code> on the manager: no heat, no prime, no activate hook; a
-      pending park retract stays recorded for the next normal pickup) and, on success, restores
+      pending park retract stays recorded) and, on success, restores
       the carriage it started with (a held tool that was itself measured stays cold; an
-      unmeasured one gets a normal pickup). Results are reported and applied <em>before</em> that
-      restore. On an error at the sensor it lifts to <code>safe_z</code>; an error in a tool change
+      unmeasured one gets a normal pickup). <code>END_TOOL=&lt;name&gt;</code> (one of the measured
+      tools) is measured last and stays on the carriage instead of that restore, cold. The
+      manager marks a held tool as <code>cold_tool</code> from the moment it is fetched until its
+      pickup is complete (always after a cold pickup, also after a change that failed before its
+      last steps). A <code>T&lt;n&gt;</code> for that held tool completes the pickup with no
+      motion: heat to print temperature and wait, give back the park retract, run the activate
+      hook (if any of it fails the mark stays and <code>T&lt;n&gt;</code> again retries; the
+      nozzle may already be hot then). Parking a marked tool skips its deactivate hook &mdash; it
+      was never activated.
+      Results are reported and applied <em>before</em> that restore. On an error at the sensor it lifts to <code>safe_z</code>; an error in a tool change
       is left to the manager (no blind lift with a tool half-hooked). No offset changes on
       error. <code>TOOL=ALL</code> = every available tool in <code>tool_index</code> order,
       <code>TOOL=a,b</code> = the listed tools in that order; no <code>TOOL</code> = the held tool.
