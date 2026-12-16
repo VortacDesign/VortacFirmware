@@ -691,8 +691,10 @@ Calibration &rarr; Measuring Z with the sensor</a>.</p>
       unmeasured one gets a normal pickup). Results are reported and applied <em>before</em> that
       restore. On an error at the sensor it lifts to <code>safe_z</code>; an error in a tool change
       is left to the manager (no blind lift with a tool half-hooked). No offset changes on
-      error. <code>TOOL=ALL</code> = every available tool in <code>tool_index</code> order;
-      no <code>TOOL</code> = the held tool. Refuses while printing, unhomed, without QGL (or in
+      error. <code>TOOL=ALL</code> = every available tool in <code>tool_index</code> order,
+      <code>TOOL=a,b</code> = the listed tools in that order; no <code>TOOL</code> = the held tool.
+      Refuses while printing with a tool held (an empty carriage during a print is
+      <code>PRINT_START</code>, before anything is printed &mdash; that is where it runs), unhomed, without QGL (or in
       the dock frame), or with a measured tool heating or above 50&nbsp;°C. Results are applied
       through the manager's <code>set_tool_offset_z</code> (writes
       <code>measured_offset_z</code>), which keeps the live offset of a held tool in step.</li>

@@ -572,6 +572,30 @@ measured Z offset, and a tool measured later gets K automatically.</p>
   </label>
 </div>
 
+<h4 id="offset-cal-print-start">Before every print</h4>
+<p><code>PRINT_START</code> (from <code>macros.example.cfg</code>) measures the
+tools a print uses right after <code>QUAD_GANTRY_LEVEL</code>, before the mesh:</p>
+<pre><code>VORTAC_OFFSET_CAL TOOL=stealthOne,miniGrey SAVE=1</code></pre>
+<ul>
+  <li><strong>Which tools:</strong> the slicer passes <code>USED=</code>, one
+      <code>true</code>/<code>false</code> per extruder (Orca: <code>USED={is_extruder_used[0]},{is_extruder_used[1]}</code>,
+      see <a href="first-print.html#orca-gcode">the start G-code</a>). The starting tool is always
+      measured; without <code>USED=</code> only the starting tool is.</li>
+  <li><strong>Cold:</strong> <code>PRINT_START</code> switches every nozzle off first and waits
+      (<code>TEMPERATURE_WAIT … MAXIMUM=49</code>) until each measured nozzle is below the
+      50&nbsp;°C limit &mdash; it only takes time right after a previous print.</li>
+  <li><strong>Applied, not persisted:</strong> <code>SAVE=1</code> applies the new offsets to this
+      print. They stay pending for the next <code>SAVE_CONFIG</code>; nothing has to be saved for
+      the print itself.</li>
+  <li><strong>A failed measurement stops the print start</strong> (samples scatter, no trigger) &mdash;
+      before the mesh, with nothing printed. Clean the nozzle and start again.</li>
+  <li><strong>Off switch:</strong> <code>variable_offset_cal: 0</code> in
+      <code>_VORTAC_PRINT_VARS</code>. Without a <code>[vortac_offset_cal]</code> section the step is
+      skipped. About a minute per tool.</li>
+</ul>
+<p>The command only runs during a print while the carriage is empty, i.e. in
+<code>PRINT_START</code> before the first tool change; once a tool is held it refuses.</p>
+
 <h4 id="offset-cal-later">When to measure again</h4>
 <ul>
   <li><strong>Nozzle or hotend changed, tool re-assembled</strong>:
@@ -600,7 +624,7 @@ sensor name, <code>miniGrey</code> for a tool.</p>
 <tr><td colspan="3"><strong>Klipper does not start</strong></td></tr>
 <tr><td><code>[vortac_offset_cal sexbolt] safe_z must be above position z + search_range</code></td><td><code>safe_z</code> too low for the probe window.</td><td>Raise <code>safe_z</code> (<a href="#offset-cal-setup">rules</a>).</td></tr>
 <tr><td><code>… cannot reach the sensor: probe at X=… Y=…</code></td><td><code>position</code> X/Y outside the X/Y travel.</td><td>Re-read <code>position</code> with <code>GET_POSITION</code>.</td></tr>
-<tr><td><code>… cannot reach the sensor: miniGrey at X=… Y=…</code></td><td>With that tool, the nozzle over the sensor (<code>position + nozzle_offset_x/y</code>) is outside the travel &mdash; usually the sensor sits too far back.</td><td>Move the sensor forward (closer to the rear bed edge); check the sign of the tool's <code>nozzle_offset_x/y</code>.</td></tr>
+<tr><td><code>… cannot reach the sensor: miniGrey at X=… Y=…</code></td><td>With that tool, the nozzle over the sensor (<code>position + nozzle_offset_x/y</code>) is outside the travel &mdash; usually the sensor sits too far back.</td><td>Move the sensor forward, away from the end of the Y travel; check the sign of the tool's <code>nozzle_offset_x/y</code>.</td></tr>
 <tr><td><code>… miniGrey: search window reaches Z=…, above safe_z</code></td><td>That tool's Z offset is larger than <code>safe_z</code> allows.</td><td>Raise <code>safe_z</code> above the reported Z (plus margin), or fix a far too large rough <code>nozzle_offset_z</code>.</td></tr>
 <tr><td><code>miniGrey: search window reaches Z=… (P=…), above safe_z …</code></td><td>Same rule, checked during the run with the measured P: P came out higher than <code>position</code> Z suggested. The run stops with an empty carriage, nothing changed.</td><td>Raise <code>safe_z</code>, or set <code>position</code> Z to the reported P.</td></tr>
 <tr><td><code>… probe search window reaches below Z axis minimum</code></td><td><code>position</code> Z &minus; <code>search_range</code> is below the Z minimum: the sensor head sits too low.</td><td>Mount the sensor higher, or lower <code>search_range</code>.</td></tr>
@@ -609,10 +633,10 @@ sensor name, <code>miniGrey</code> for a tool.</p>
 <tr><td><code>… requires [vortac_manager]</code></td><td>The sensor section without the toolchanger.</td><td>Load <code>tools.cfg</code> with <code>[vortac_manager]</code>.</td></tr>
 <tr><td><code>… axes: … is not supported yet (only z)</code></td><td>Only Z can be measured.</td><td>Remove <code>axes</code> or set <code>z</code>.</td></tr>
 <tr><td colspan="3"><strong>The command refuses to start</strong></td></tr>
-<tr><td><code>No tool held — load one or pass TOOL=&lt;name&gt;|ALL</code></td><td>Without <code>TOOL=</code> the held tool is measured.</td><td>Add <code>TOOL=&lt;name&gt;</code> or <code>TOOL=ALL</code>.</td></tr>
+<tr><td><code>No tool held — load one or pass TOOL=&lt;name&gt;[,&lt;name&gt;...]|ALL</code></td><td>Without <code>TOOL=</code> the held tool is measured.</td><td>Add <code>TOOL=&lt;name&gt;</code>, a list (<code>TOOL=a,b</code>) or <code>TOOL=ALL</code>.</td></tr>
 <tr><td><code>Tool '…' not registered or unavailable (known tools: …)</code></td><td>Typo, or the tool is commented out.</td><td>Use a name from the list (<code>T1</code> works too).</td></tr>
 <tr><td><code>miniGrey has no measured Z offset: K only means something for measured tools. …</code></td><td><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> with a tool that was never measured.</td><td>Measure it first (<code>VORTAC_OFFSET_CAL TOOL=miniGrey SAVE=1</code>), then tune the first layer with it.</td></tr>
-<tr><td><code>Refused while printing</code></td><td>A print is running.</td><td>Measure between prints.</td></tr>
+<tr><td><code>Refused while printing with a tool held — …</code></td><td>Called during a print after the first tool change (e.g. from the slicer or a layer macro).</td><td>Measure between prints, or let <code>PRINT_START</code> do it (<a href="#offset-cal-print-start">Before every print</a>).</td></tr>
 <tr><td><code>Measure cold: miniGrey is heating or above 50C. …</code></td><td>A tool to be measured has a target temperature or is still hot.</td><td>Heater off (<code>SET_HEATER_TEMPERATURE HEATER=&lt;extruder&gt; TARGET=0</code>), wait, clean the tip.</td></tr>
 <tr><td><code>Home all axes first (G28)</code></td><td>Not homed.</td><td><code>G28</code>.</td></tr>
 <tr><td><code>Run QUAD_GANTRY_LEVEL first — …</code></td><td>No QGL since the last home/restart, or the dock frame is active.</td><td><code>QUAD_GANTRY_LEVEL</code> (empty carriage), or <code>VORTAC_GANTRY_TILT</code> after a manual FLAT.</td></tr>

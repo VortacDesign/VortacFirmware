@@ -99,7 +99,7 @@ class VortacOffsetCal:
                 'VORTAC_OFFSET_CAL', 'SENSOR', key,
                 self.cmd_VORTAC_OFFSET_CAL,
                 desc="Measure tool Z offsets on the sensor "
-                     "[TOOL=<name>|ALL] [SAVE=1]")
+                     "[TOOL=<name>[,<name>...]|ALL] [SAVE=1]")
             gcode.register_mux_command(
                 'VORTAC_OFFSET_CAL_SAVE_BABYSTEP', 'SENSOR', key,
                 self.cmd_VORTAC_OFFSET_CAL_SAVE_BABYSTEP,
@@ -343,16 +343,31 @@ class VortacOffsetCal:
         if arg is None:
             if mgr.current_tool is None:
                 raise gcmd.error(
-                    "No tool held — load one or pass TOOL=<name>|ALL")
+                    "No tool held — load one or pass "
+                    "TOOL=<name>[,<name>...]|ALL")
             return [mgr.current_tool]
         if arg.upper() == 'ALL':
             return sorted(mgr.tools.values(), key=lambda t: t.tool_index)
-        return [mgr._get_tool(arg, gcmd)]
+        tools = []
+        for name in arg.split(','):
+            if name.strip():
+                tool = mgr._get_tool(name.strip(), gcmd)
+                if tool not in tools:
+                    tools.append(tool)
+        if not tools:
+            raise gcmd.error("TOOL= names no tool")
+        return tools
 
     def _check_ready(self, gcmd, tools):
         mgr = self.manager
-        if mgr._is_printing():
-            raise gcmd.error("Refused while printing")
+        # A print holds a tool from its first T<n> on, so an empty carriage
+        # while printing is PRINT_START, before anything is printed. (PRINT_END
+        # empties it too; measuring there would travel at safe_z over the
+        # finished part, so don't call it from there.)
+        if mgr._is_printing() and mgr.current_tool is not None:
+            raise gcmd.error(
+                "Refused while printing with a tool held — measure in "
+                "PRINT_START, before the first tool change")
         hot = []
         for tool in tools:
             st = mgr._extruder_status(tool) or {}

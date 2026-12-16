@@ -246,7 +246,7 @@ SAVE_CONFIG
 | `VORTAC_SENSE_STATUS` | manager | raw cached dock/grab sense pin states per tool |
 | `VORTAC_SENSE_MONITOR [DURATION=s]` | manager | poll sense states live, report transitions |
 | `VORTAC_DOCK_STROBE DOCK=dockN VALUE=0..1` | manager | manually set one dock strobe channel (debug) |
-| `VORTAC_OFFSET_CAL [TOOL=<name>\|ALL] [SAVE=1] [SENSOR=<name>]` | offset_cal | measure tool Z offsets on the sensor (cold, homed, QGL); `SAVE=1` applies them, then `SAVE_CONFIG` |
+| `VORTAC_OFFSET_CAL [TOOL=<name>[,<name>...]\|ALL] [SAVE=1] [SENSOR=<name>]` | offset_cal | measure tool Z offsets on the sensor (cold, homed, QGL, empty carriage when printing — PRINT_START runs it for the tools in `USED=`); `SAVE=1` applies them, then `SAVE_CONFIG` |
 | `VORTAC_OFFSET_CAL_SAVE_BABYSTEP [SENSOR=<name>]` | offset_cal | fold the held (measured) tool's first-layer babystep into K and every measured tool's Z offset (run during the print) |
 | `VORTAC_CALIBRATE [DIR=cw\|ccw\|both]` | grabber | populate AS5047D LUT (default: both directions, reports backlash) |
 | `VORTAC_SET_ZERO` | grabber | set zero offset to current angle |
