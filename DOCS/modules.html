@@ -669,25 +669,34 @@ Calibration &rarr; Measuring Z</a> and <a href="print-calibration.html#offset-ca
 sensor</a>.</p>
 <ul>
   <li><strong>One run, one pickup per tool:</strong> P on the Z sensor (empty carriage), then per
-      tool N on the Z sensor and the centre on the XY sensor. After each sensor the toolhead goes
-      back up to that sensor's <code>safe_z</code>, so travel between sensors runs at the higher
-      of both. <code>AXES=</code> limits the run; XY without Z needs measured Z offsets.</li>
+      tool N on the Z sensor and the centre on the XY sensor. All travel runs at the highest
+      <code>safe_z</code> of every sensor, then down to the target sensor's own <code>safe_z</code>.
+      <code>AXES=</code> limits the run; XY without Z needs measured Z offsets (an
+      <code>xyz</code> sensor touches the pin top for it instead).</li>
   <li><strong>XY principle:</strong> nozzle XY offset <code>= C &minus; position XY</code>, C = pin
       centre in toolhead coordinates, the mean of two opposite touches per axis (X at the guess,
       then Y at the corrected X &mdash; chord midpoints lie on the centre line). No K: an error in
       <code>position</code> X/Y is common to every tool. Touch height = pin top &minus;
-      <code>approach_depth</code>; pin top = <code>position</code> Z + the tool's Z offset (the
-      fresh one when Z was measured in the same run) on an <code>xy</code> sensor, the measured N
-      on an <code>xyz</code> sensor. Saved through the manager's <code>set_tool_offset_xy</code>
+      <code>approach_depth</code>; pin top on an <code>xy</code> sensor = <code>position</code> Z +
+      (Z offset &minus; K of the Z sensor) &mdash; <code>position</code> Z + N &minus; P when Z was
+      measured in the same run &mdash; so a babystep fold leaves it alone (an <code>xy</code>
+      sensor therefore needs a Z sensor, checked at connect); on an <code>xyz</code> sensor the
+      nozzle's own Z touch N. <code>VORTAC_OFFSET_CAL_PIN_TOP</code> computes
+      <code>position</code> Z (toolhead Z &minus; (Z offset &minus; K)) while a measured nozzle
+      presses the pin. Saved through the manager's <code>set_tool_offset_xy</code>
       (writes <code>measured_offset_x/y</code>, moves a held tool's live offset by the delta; the
       mesh lookup follows through the <code>SET_GCODE_OFFSET</code> hook).</li>
   <li><strong>XY motion:</strong> per side: travel at <code>safe_z</code> to
       <code>approach_distance</code> beside the guess, a guarded descent to the touch height
       (a <code>HomingMove</code> with <code>check_triggered=False</code>: stopping early means the
       nozzle came down on the pin &rarr; error), a sweep towards the opposite start point until
-      the pin fires (<code>probing_move</code> on X or Y, fast then <code>samples</code> slow
+      the pin fires (on X or Y, fast then <code>samples</code> slow
       touches with lateral <code>retract_dist</code> back-offs, median, spread check). The XY
-      sensor's endstop carries the X, Y (CoreXY: A and B) and Z steppers.</li>
+      sensor's endstop carries the X, Y (CoreXY: A and B) and Z steppers. Every move is a
+      <code>HomingMove</code> checked on its own axis, never <code>probing_move</code>: its
+      no-movement check fails on any attached stepper that stood still (the Z steppers of a side
+      touch). After the guarded descent the sensor is also queried, so a touch in the last
+      hundredth still stops the run.</li>
   <li><strong>Principle:</strong> <code>P</code> = probe trigger on the sensor head (empty
       carriage), <code>N</code> = nozzle trigger on the sensor switch, Z offset
       <code>= N &minus; P + K</code>. <code>K</code> = <code>trigger_compensation</code>, set by
@@ -736,7 +745,7 @@ sensor</a>.</p>
       per axis, probe (Z sensor only) and sensor endstops usable (have steppers),
       <code>probe_position</code> and every available tool's <code>position + nozzle_offset_x/y</code>
       (XY sensor: all four start points <code>&plusmn; approach_distance</code>) inside the X/Y
-      limits, the XY touch height not below the Z minimum,
+      limits, an <code>xy</code> sensor has a Z sensor, the XY touch height not below the Z minimum,
       <code>position Z &minus; search_range</code> not below the Z minimum, every tool's window top
       (<code>position Z + Z offset &minus; K + search_range</code>, K only for measured tools) below <code>safe_z</code>, and
       <code>safe_z</code> not above the Z maximum. Any failure is a config error.</li>
@@ -747,7 +756,7 @@ sensor</a>.</p>
 <tbody>
 <tr><td><code>pin</code></td><td>required</td><td>sensor switch pin (endstop syntax: <code>^</code> pull-up, <code>!</code> invert)</td></tr>
 <tr><td><code>axes</code></td><td><code>z</code></td><td>what the sensor measures: <code>z</code>, <code>xy</code> or <code>xyz</code>; one sensor per axis</td></tr>
-<tr><td><code>position</code></td><td>required</td><td>X, Y: machine (toolhead) coordinates with no tool held and the probe exactly over the sensor centre (the XY reference). Z: Z sensor &mdash; the rough height the probe triggers at on it; <code>xy</code> sensor &mdash; the pin top in the probe frame (toolhead Z where a measured nozzle touches it minus that tool's Z offset, &plusmn;0.3&nbsp;mm). Each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code></td></tr>
+<tr><td><code>position</code></td><td>required</td><td>X, Y: machine (toolhead) coordinates with no tool held and the probe exactly over the sensor centre (the XY reference). Z: Z sensor &mdash; the rough height the probe triggers at on it; <code>xy</code> sensor &mdash; the pin top relative to the Z sensor (toolhead Z where a measured nozzle touches it minus (its Z offset &minus; K), &plusmn;0.3&nbsp;mm; <code>VORTAC_OFFSET_CAL_PIN_TOP</code> prints it). Each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code></td></tr>
 <tr><td><code>probe_position</code></td><td><code>position</code> X, Y</td><td>Z sensors only: where the probe touches for P (a rigid part of the sensor; K takes the height difference)</td></tr>
 <tr><td><code>approach_distance</code> / <code>approach_depth</code></td><td><code>5.0</code> / <code>1.0</code></td><td>XY sensors only: start of the side touches beside the centre guess / nozzle tip below the pin top (mm)</td></tr>
 <tr><td><code>safe_z</code></td><td>required</td><td>travel height to and above the sensor; must lie above every search window (see startup checks)</td></tr>

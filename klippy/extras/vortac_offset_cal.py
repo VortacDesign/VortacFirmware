@@ -30,19 +30,25 @@
 #   nozzle XY offset = C - position XY
 # An error in position XY shifts every tool alike: the tools still agree with
 # each other, only probe-to-nozzle is off, which only moves the mesh lookup.
-# The touch height is the pin top minus approach_depth. A Z sensor of its
-# own leaves the top to the config (position Z = pin top in the probe frame,
-# plus the tool's Z offset); an xyz sensor touches the top, which is its Z
-# measurement. The depth only moves the contact up or down the nozzle cone,
-# the same on both sides, so the centre does not depend on it.
+# The touch height is the pin top minus approach_depth. An xy sensor needs a
+# Z sensor and leaves the top to the config: position Z is the pin top minus
+# a nozzle's N - P on the Z sensor (VORTAC_OFFSET_CAL_PIN_TOP reports it), so
+# pin top = position Z + (Z offset - K) — K-free, a babystep fold does not
+# move it. An xyz sensor touches the top, which is its Z measurement. The
+# depth only moves the contact up or down the nozzle cone, the same on both
+# sides, so the centre does not depend on it.
 #
 # Where a sensor sits does not matter (bed or frame), only that it does not
-# move during a run. Motion runs in raw toolhead coordinates
+# move during a run. Travel runs at the highest safe_z of all sensors, so it
+# clears every one of them. Motion runs in raw toolhead coordinates
 # (toolhead.manual_move), so neither the bed mesh nor the gcode offset takes
 # part. Nothing drives down unmonitored below safe_z: Z searches are probing
 # moves bounded by search_range around the expected trigger height, and the
 # descent beside an XY pin must NOT trigger — if it does, the nozzle came
-# down on the pin and the run stops.
+# down on the pin and the run stops. Klipper's probing_move is not used: its
+# no-movement check fails on any attached stepper that stood still (the Z
+# steppers of a side touch, the X/Y steppers of a Z touch on an xyz sensor),
+# so every move is a HomingMove checked on its own axis.
 
 import logging
 
@@ -84,8 +90,7 @@ class VortacOffsetCal:
         # Machine (toolhead) coordinates. X, Y: no tool held, the probe
         # exactly over the sensor centre — jog there and read the position.
         # Z: a Z sensor's rough probe trigger height on it; an xy sensor's
-        # pin top in the probe frame (toolhead Z where a nozzle touches it
-        # minus that tool's Z offset).
+        # pin top minus a nozzle's N - P (see VORTAC_OFFSET_CAL_PIN_TOP).
         self.position = config.getfloatlist('position', count=3)
         self.safe_z = config.getfloat('safe_z')
         self.search_range = config.getfloat('search_range', 2.0, above=0.)
@@ -150,6 +155,11 @@ class VortacOffsetCal:
                 self.cmd_VORTAC_OFFSET_CAL_SAVE_BABYSTEP,
                 desc="Fold the live Z babystep into the Z sensor's "
                      "trigger_compensation and every tool's Z offset")
+            gcode.register_command(
+                'VORTAC_OFFSET_CAL_PIN_TOP',
+                self.cmd_VORTAC_OFFSET_CAL_PIN_TOP,
+                desc="Report the XY sensor's position Z while the held "
+                     "tool's nozzle just triggers the pin from above")
 
     # --------------------------------------------------------------------
     # Startup
@@ -178,6 +188,12 @@ class VortacOffsetCal:
                     f"[{self.name}] {axis} is measured by more than one "
                     f"sensor ({', '.join(owners)}). Set axes so that each "
                     f"axis has one sensor.")
+        if (self.measures_xy and not self.measures_z
+                and self._sensor_for('z') is None):
+            raise self.printer.config_error(
+                f"[{self.name}] axes: xy needs a Z sensor — the touch height "
+                f"comes from the measured Z offsets. Add one, or set axes: "
+                f"xyz to measure Z on this sensor too.")
         endstops = [("sensor", self.mcu_endstop)]
         if self.measures_z:
             # P is measured with the probe's MCU endstop directly. Current
@@ -191,7 +207,7 @@ class VortacOffsetCal:
             self.probe_endstop = getattr(wrapper, 'mcu_endstop', wrapper)
             endstops.append(("probe", self.probe_endstop))
         for label, endstop in endstops:
-            # Without steppers probing_move would run the full distance and
+            # Without steppers a homing move would run the full distance and
             # report the end position as a trigger.
             if (endstop is None or not hasattr(endstop, 'home_start')
                     or not endstop.get_steppers()):
@@ -255,7 +271,7 @@ class VortacOffsetCal:
         tools = self._resolve_tools(gcmd)
         save = gcmd.get_int('SAVE', 0, minval=0, maxval=1)
         self._check_ready(gcmd, tools)
-        if xy_s is not None and z_s is None:
+        if xy_s is not None and not xy_s.measures_z and z_s is None:
             # The touch height comes from the measured Z offset.
             rough = [t.tool_id for t in tools if t.measured_offset_z is None]
             if rough:
@@ -294,13 +310,18 @@ class VortacOffsetCal:
                     r['z'] = r['n'] - p + z_s.trigger_compensation
                     z_s._lift()
                 if xy_s is not None:
-                    if xy_s is z_s:
-                        top = r['n']
-                    else:
-                        # position Z is the pin top minus a Z offset.
-                        top = xy_s.position[2] + r.get(
-                            'z', tool.gcode_offset_z)
                     active = xy_s
+                    if xy_s.measures_z:
+                        # xyz: the pin top is the nozzle's own Z touch.
+                        top = r.get('n')
+                        if top is None:
+                            top = xy_s.measure_nozzle_z(
+                                gcmd, tool, xy_s.position[2])
+                            xy_s._lift()
+                    elif 'n' in r:
+                        top = xy_s.position[2] + r['n'] - p
+                    else:
+                        top = xy_s._expected_n(xy_s.position[2], tool)
                     r['xy'], r['width'] = xy_s.measure_xy(gcmd, tool, top)
                 active = None
                 results.append((tool, r))
@@ -371,6 +392,37 @@ class VortacOffsetCal:
                 "No offset sensor measures Z (axes: z or xyz) — there is "
                 "no K to fold a babystep into")
         z_s.fold_babystep(gcmd)
+
+    def cmd_VORTAC_OFFSET_CAL_PIN_TOP(self, gcmd):
+        """Setup helper for an xy sensor's position Z: the held tool's
+        nozzle rests on the pin top, just triggering it. position Z is the
+        toolhead Z minus the nozzle's N - P, i.e. its Z offset minus K."""
+        xy_s = self._sensor_for('xy')
+        z_s = self._sensor_for('z')
+        if xy_s is None or xy_s.measures_z:
+            raise gcmd.error(
+                "Only for an axes: xy sensor (an xyz sensor touches the "
+                "pin top itself)")
+        tool = self.manager.current_tool
+        if tool is None or tool.measured_offset_z is None:
+            raise gcmd.error(
+                f"Hold a tool whose Z offset was measured on "
+                f"{z_s.sensor_name} (VORTAC_OFFSET_CAL AXES=z SAVE=1)")
+        if not xy_s._sensor_triggered():
+            raise gcmd.error(
+                f"{xy_s.sensor_name} is not triggered. Lower the nozzle onto "
+                f"the pin top in small steps until QUERY_ENDSTOPS shows "
+                f"vortac_{xy_s.sensor_name} TRIGGERED, then run this again.")
+        toolhead_z = self.printer.lookup_object(
+            'toolhead').get_position()[2]
+        value = toolhead_z - (tool.gcode_offset_z
+                              - z_s.trigger_compensation)
+        gcmd.respond_info(
+            f"{xy_s.sensor_name} position Z = {value:.3f} (toolhead Z "
+            f"{toolhead_z:.3f} minus ({tool.tool_id}'s Z offset "
+            f"{tool.gcode_offset_z:.3f} minus K "
+            f"{z_s.trigger_compensation:.3f})). Write it as the third value "
+            f"of position: in [{xy_s.name}] and restart.")
 
     def fold_babystep(self, gcmd):
         """The held tool prints a good first layer with a live babystep b.
@@ -522,11 +574,13 @@ class VortacOffsetCal:
         return OFFSET_FOLD_LIMIT if self.k_tuned else UNTUNED_OFFSET_LIMIT
 
     def _expected_n(self, ref_z, tool):
-        """Expected nozzle trigger height: from P on a Z sensor (a measured
-        offset is N - P + K, a rough nozzle_offset_z from CAD carries no K),
-        from position Z on an xy sensor (pin top minus a Z offset)."""
-        k = (self.trigger_compensation
-             if self.measures_z and tool.measured_offset_z is not None
+        """Expected nozzle trigger height from P on a Z sensor, or the pin
+        top from position Z on an xy sensor. A measured offset is
+        N - P + K with the Z sensor's K; a rough nozzle_offset_z from CAD
+        carries no K."""
+        z_s = self if self.measures_z else self._sensor_for('z')
+        k = (z_s.trigger_compensation
+             if z_s is not None and tool.measured_offset_z is not None
              else 0.)
         return ref_z + tool.gcode_offset_z - k
 
@@ -592,13 +646,16 @@ class VortacOffsetCal:
     # Travel moves run at travel_speed; toolhead clamps the Z part to
     # max_z_velocity. lift_speed is only for the short retracts at the sensor.
     def _lift(self):
+        """Up to the travel height: the highest safe_z of all sensors, so
+        travel clears every one of them."""
+        travel_z = max(s.safe_z for s in self._sensors())
         toolhead = self.printer.lookup_object('toolhead')
-        if toolhead.get_position()[2] < self.safe_z:
-            toolhead.manual_move([None, None, self.safe_z], self.travel_speed)
+        if toolhead.get_position()[2] < travel_z:
+            toolhead.manual_move([None, None, travel_z], self.travel_speed)
 
     def _travel_to(self, x, y):
-        """Arrive at safe_z above (x, y): up first if lower, XY at the
-        higher of both heights, then down to safe_z."""
+        """Arrive at safe_z above (x, y): up to the travel height first,
+        XY there, then down to this sensor's safe_z."""
         toolhead = self.printer.lookup_object('toolhead')
         self._lift()
         toolhead.manual_move([x, y, None], self.travel_speed)
@@ -610,36 +667,61 @@ class VortacOffsetCal:
         self.printer.lookup_object('toolhead').manual_move(
             pos, self.lift_speed)
 
+    def _homing_move(self, gcmd, endstop, axis, target, speed, label,
+                     expect_trigger):
+        """Move along `axis` to `target` with `endstop` armed; returns the
+        stop coordinate on that axis and whether a stepper of that axis
+        stood still before the stop. expect_trigger: no trigger is an
+        error."""
+        pos = self.printer.lookup_object('toolhead').get_position()
+        pos[axis] = target
+        name = "probe" if endstop is self.probe_endstop else self.sensor_name
+        hmove = homing.HomingMove(self.printer, [(endstop, name)])
+        try:
+            reached = hmove.homing_move(pos, speed, probe_pos=True,
+                                        check_triggered=expect_trigger)
+        except self.printer.command_error as e:
+            if self.printer.is_shutdown():
+                raise gcmd.error(
+                    f"{label} ({self.sensor_name}): printer shut down")
+            raise gcmd.error(f"{label} ({self.sensor_name}): {e}")
+        # Compared in whole steps like Klipper's check_no_movement, but only
+        # for the steppers that drive this axis.
+        stood_still = any(
+            sp.start_pos == sp.trig_pos for sp in hmove.stepper_positions
+            if sp.stepper.is_active_axis('xyz'[axis]))
+        return reached[axis], stood_still
+
     def _probe_to(self, gcmd, endstop, axis, target, speed, label):
         """Move along `axis` towards `target` until `endstop` triggers;
         returns the trigger coordinate. No trigger is an error."""
-        pos = self.printer.lookup_object('toolhead').get_position()
-        pos[axis] = target
-        phoming = self.printer.lookup_object('homing')
-        try:
-            return phoming.probing_move(endstop, pos, speed)[axis]
-        except self.printer.command_error as e:
-            # Klipper words every failure as "probe"; name the real one.
-            raise gcmd.error(f"{label} ({self.sensor_name}): {e}")
+        hit, stood_still = self._homing_move(gcmd, endstop, axis, target,
+                                             speed, label,
+                                             expect_trigger=True)
+        if stood_still:
+            raise gcmd.error(
+                f"{label} ({self.sensor_name}): triggered before moving — "
+                f"the {'probe' if endstop is self.probe_endstop else 'sensor'}"
+                f" is still triggered (QUERY_ENDSTOPS / QUERY_PROBE)")
+        return hit
+
+    def _sensor_triggered(self):
+        print_time = self.printer.lookup_object(
+            'toolhead').get_last_move_time()
+        return bool(self.mcu_endstop.query_endstop(print_time))
 
     def _descend_beside(self, gcmd, z, label):
         """Lower to `z` with the sensor armed, expecting NO trigger: beside
         the pin the nozzle must not touch anything. A trigger stops the move
-        and the run."""
-        toolhead = self.printer.lookup_object('toolhead')
-        pos = toolhead.get_position()
-        pos[2] = z
-        hmove = homing.HomingMove(
-            self.printer, [(self.mcu_endstop, self.sensor_name)])
-        try:
-            reached = hmove.homing_move(pos, self.speed, probe_pos=True,
-                                        check_triggered=False)
-        except self.printer.command_error as e:
-            raise gcmd.error(f"{label} ({self.sensor_name}): {e}")
-        if reached[2] > z + STOPPED_EARLY:
+        and the run; so does a sensor still pressed at the bottom (a touch
+        in the last hundredth)."""
+        reached, _ = self._homing_move(gcmd, self.mcu_endstop, 2, z,
+                                       self.speed, label,
+                                       expect_trigger=False)
+        if reached > z + STOPPED_EARLY or self._sensor_triggered():
             raise gcmd.error(
                 f"{label}: {self.sensor_name} triggered while lowering "
-                f"beside the pin (stopped at Z={reached[2]:.2f}, target "
+                f"beside the pin (stopped at Z={reached:.2f}, target "
                 f"{z:.2f}). The nozzle came down on the pin: its XY offset "
                 f"is off by more than approach_distance "
                 f"({self.approach_distance:.1f}), approach_distance is "

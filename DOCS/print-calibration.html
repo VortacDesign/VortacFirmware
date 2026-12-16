@@ -592,8 +592,12 @@ tools a print uses right after <code>QUAD_GANTRY_LEVEL</code>, before the mesh:<
   <li><strong>Off switch:</strong> <code>variable_offset_cal: 0</code> in
       <code>_VORTAC_PRINT_VARS</code>. Without a <code>[vortac_offset_cal]</code> section the step is
       skipped. About a minute per tool.</li>
-  <li><strong>Z only</strong> by default (<code>AXES=z</code>). <code>variable_offset_cal_xy: 1</code>
-      measures XY too, if an XY sensor is configured (<a href="#offset-cal-xy-run">XY</a>).</li>
+  <li><strong>Whatever the sensors cover:</strong> Z, and XY too when an XY sensor is configured
+      (about 40&nbsp;s more per tool, <a href="#offset-cal-xy-run">XY</a>). There is no separate
+      switch.</li>
+  <li><strong>Cooling:</strong> the display shows <em>Cooling nozzles below 49C</em> while it
+      waits. In a hot enclosed chamber a parked nozzle may take long to get there &mdash; set
+      <code>variable_offset_cal: 0</code> if that happens.</li>
 </ul>
 <p>The command only runs during a print while the carriage is empty, i.e. in
 <code>PRINT_START</code> before the first tool change; once a tool is held it refuses.</p>
@@ -637,6 +641,7 @@ sensor name, <code>miniGrey</code> for a tool.</p>
 <tr><td><code>… z is measured by more than one sensor (…)</code> / <code>xy …</code></td><td>Two sections claim the same axis.</td><td>One sensor per axis: e.g. Sexbolt <code>axes: z</code>, Nudge <code>axes: xy</code>.</td></tr>
 <tr><td><code>[vortac_offset_cal nudge] cannot reach the sensor: miniGrey at X=… Y=…</code></td><td>One of the four XY start points (<code>position + nozzle_offset &plusmn; approach_distance</code>) is outside the X/Y travel.</td><td>Move the Nudge away from the end of travel, or lower <code>approach_distance</code>.</td></tr>
 <tr><td><code>… miniGrey: touch height below Z axis minimum</code></td><td>XY sensor: pin top minus <code>approach_depth</code> is below the Z minimum.</td><td>Check <code>position</code> Z, mount the pin higher.</td></tr>
+<tr><td><code>[vortac_offset_cal nudge] axes: xy needs a Z sensor — …</code></td><td>An XY sensor without a Z sensor: its touch height comes from the measured Z offsets.</td><td>Add the Z sensor, or set <code>axes: xyz</code> on the Nudge.</td></tr>
 <tr><td><code>vortac_tool …: measured_offset_x and measured_offset_y come as a pair …</code></td><td>Only one of the two is in the <code>SAVE_CONFIG</code> block (edited by hand).</td><td>Delete the single line, or both, and measure again.</td></tr>
 <tr><td colspan="3"><strong>The command refuses to start</strong></td></tr>
 <tr><td><code>No tool held — load one or pass TOOL=&lt;name&gt;[,&lt;name&gt;...]|ALL</code></td><td>Without <code>TOOL=</code> the held tool is measured.</td><td>Add <code>TOOL=&lt;name&gt;</code>, a list (<code>TOOL=a,b</code>) or <code>TOOL=ALL</code>.</td></tr>
@@ -657,11 +662,13 @@ sensor name, <code>miniGrey</code> for a tool.</p>
 <tr><td><code>miniGrey: triggered at Z=…, above the expected window …</code></td><td>The nozzle fired earlier than its Z offset predicts: the configured Z offset is too <em>small</em> by more than <code>search_range</code> (the nozzle hangs lower), or the nozzle hit the sensor off-centre.</td><td>Fix the rough <code>nozzle_offset_z</code> / <code>nozzle_offset_x/y</code>. With a saved <code>measured_offset_z</code>, that one is used &mdash; delete it from the <code>SAVE_CONFIG</code> block if it is wrong.</td></tr>
 <tr><td><code>probe (sexbolt): No trigger on probe after full movement</code></td><td>The probe did not fire within the window: <code>position</code> Z too high, or the probe misses the sensor.</td><td>Check <code>position</code> X/Y and Z as in <a href="#offset-cal-setup">setup step 3</a>.</td></tr>
 <tr><td><code>miniGrey (sexbolt): No trigger on probe after full movement</code></td><td>The sensor switch did not fire within the window: the Z offset is too <em>large</em> (nozzle higher than configured), the nozzle misses the pin, or the switch is not read.</td><td>Fix the rough offsets; check the switch with <code>QUERY_ENDSTOPS</code>. ("probe" is Klipper's wording for any probing move.)</td></tr>
-<tr><td><code>… (sexbolt): Probe triggered prior to movement</code></td><td>The switch already reads triggered at <code>safe_z</code>: inverted <code>pin</code>, broken wire on a normally-closed switch, stuck pin (or a stuck probe for <code>probe</code>).</td><td><code>QUERY_ENDSTOPS</code> / <code>QUERY_PROBE</code> with nothing touching.</td></tr>
+<tr><td><code>… (sexbolt): triggered before moving — the sensor is still triggered …</code> (or <code>the probe</code>)</td><td>The switch already reads triggered when the touch starts: inverted <code>pin</code>, broken wire on a normally-closed switch, stuck pin, a pin that does not release within <code>retract_dist</code> (or a stuck probe).</td><td><code>QUERY_ENDSTOPS</code> / <code>QUERY_PROBE</code> with nothing touching.</td></tr>
 <tr><td><code>…: Z samples spread 0.0… mm &gt; sample_tolerance 0.0200 (…)</code> (or <code>X</code>/<code>Y</code>)</td><td>The slow touches of one measurement scatter: dirty tip, loose sensor or mount, soft contact.</td><td>Clean, tighten, retry; see <a href="#offset-cal-repeat">repeatability</a>.</td></tr>
 <tr><td colspan="3"><strong>Folding the babystep</strong></td></tr>
 <tr><td><code>Hold the tool you tuned the first layer with, in the print frame with its offsets applied, and run this again</code></td><td>No tool held (e.g. after <code>PRINT_END</code>), or the dock frame is active.</td><td>Run it during the print, while the tuned tool is printing.</td></tr>
 <tr><td><code>No offset sensor measures Z (axes: z or xyz) — …</code></td><td>Only an XY sensor is configured.</td><td>Without a Z sensor there is no K: put the babystep into the tool's <code>nozzle_offset_z</code> by hand.</td></tr>
+<tr><td><code>Only for an axes: xy sensor …</code> / <code>Hold a tool whose Z offset was measured on sexbolt …</code></td><td><code>VORTAC_OFFSET_CAL_PIN_TOP</code> without an <code>xy</code> sensor, or without a held, Z-measured tool.</td><td>Measure Z first (<code>VORTAC_OFFSET_CAL AXES=z SAVE=1</code>), hold that tool.</td></tr>
+<tr><td><code>nudge is not triggered. Lower the nozzle onto the pin top …</code></td><td><code>VORTAC_OFFSET_CAL_PIN_TOP</code> while the nozzle does not press the pin.</td><td>Jog down until <code>QUERY_ENDSTOPS</code> shows TRIGGERED, run it again.</td></tr>
 <tr><td><code>No Z babystep to fold.</code></td><td>The live Z offset equals the tool's Z offset.</td><td>Nothing to do.</td></tr>
 <tr><td><code>Refused: a babystep of … mm is not a first-layer tweak (limit 1.0 mm). …</code></td><td>The live offset differs from the tool's by more than 1&nbsp;mm (2.5&nbsp;mm while K is untuned) &mdash; not a babystep (hand-set offset, or the measurement is far off).</td><td>Reset with <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code>, re-measure the tool.</td></tr>
 <tr><td colspan="3"><strong>Related (vortac_manager / vortac_tool)</strong></td></tr>
@@ -744,7 +751,9 @@ Opposite touches also cancel the trigger force and the deflection of pin and hot
   <li>Back up to <code>safe_z</code>.</li>
 </ol>
 <p>The touch height is <em>not</em> probed: it is <code>position</code> Z (the pin top relative
-to the probe) plus the tool's Z offset from the Z sensor. It does not have to be exact &mdash; a
+to the Z sensor) plus (the tool's Z offset minus K). K-free like this, a later babystep fold does
+not move it. That is also why an <code>axes: xy</code> sensor needs a Z sensor &mdash; Klipper
+refuses to start without one. It does not have to be exact &mdash; a
 different depth only moves the contact up or down the nozzle cone, the same on both sides, and
 the centre stays.</p>
 
@@ -756,11 +765,12 @@ the centre stays.</p>
   <li><strong><code>position</code> X/Y:</strong> no tool held, jog the probe over the centre of
       the pin, run <code>GET_POSITION</code> and copy X/Y from the <code>toolhead</code> line.
       About &plusmn;1&nbsp;mm is fine: every nozzle's guess must land within reach of the pin.</li>
-  <li><strong><code>position</code> Z:</strong> hold a tool whose Z offset was measured on the Z
-      sensor, move its nozzle over the pin and lower it in 0.05&nbsp;mm steps until
-      <code>QUERY_ENDSTOPS</code> shows TRIGGERED. <code>position</code> Z = toolhead Z minus that
-      tool's Z offset (<code>gcode_offset_z</code> in its status). &plusmn;0.3&nbsp;mm is enough;
-      it is never measured again.</li>
+  <li><strong><code>position</code> Z:</strong> after QGL, hold a tool whose Z offset was
+      measured on the Z sensor, move its nozzle over the pin and lower it in 0.05&nbsp;mm steps
+      until <code>QUERY_ENDSTOPS</code> shows TRIGGERED. Then run
+      <code>VORTAC_OFFSET_CAL_PIN_TOP</code>: it prints the value (toolhead Z minus (the tool's Z
+      offset minus K)) to enter as <code>position</code> Z. &plusmn;0.3&nbsp;mm is enough; a later
+      babystep fold does not change it, so it is set once.</li>
   <li><strong><code>safe_z</code>:</strong> high enough that every nozzle passes over the pin.
       Klipper refuses to start if a tool's pin top plus <code>search_range</code> reaches it.</li>
   <li><strong><code>approach_distance</code></strong> (default 5): more than pin radius plus
@@ -771,7 +781,7 @@ the centre stays.</p>
 <pre><code>[vortac_offset_cal nudge]
 axes: xy
 pin: &lt;mcu&gt;:&lt;pin&gt;
-position: &lt;x&gt;, &lt;y&gt;, &lt;z&gt;  # X/Y: probe over the pin (no tool); Z: pin top minus a Z offset
+position: &lt;x&gt;, &lt;y&gt;, &lt;z&gt;  # X/Y: probe over the pin (no tool); Z: from VORTAC_OFFSET_CAL_PIN_TOP
 safe_z: &lt;z&gt;
 #approach_distance: 5.0
 #approach_depth: 1.0
@@ -804,9 +814,9 @@ rigid part of the sensor mount (K takes the height difference).</p>
       <code>SAVE_CONFIG</code> section, like <code>measured_offset_z</code>; they win over
       <code>nozzle_offset_x/y</code> (which stays as the rough start value). Delete both lines to
       go back to the file values.</li>
-  <li><strong>Before every print</strong>: <code>PRINT_START</code> measures Z only by default.
-      <code>variable_offset_cal_xy: 1</code> adds XY (about 40&nbsp;s per tool) &mdash; XY only
-      changes with the hardware, so on demand is usually enough.</li>
+  <li><strong>Before every print</strong>: <code>PRINT_START</code> measures XY along with Z
+      as soon as the XY sensor is configured (<a href="#offset-cal-print-start">Before every
+      print</a>).</li>
 </ul>
 
 <h4 id="xy-by-hand">By hand: test print</h4>
