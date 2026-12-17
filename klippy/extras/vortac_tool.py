@@ -46,6 +46,31 @@ def _probe_xy_offset(config):
             probe.getfloat('y_offset', 0.0))
 
 
+# shaper_defs is imported lazily: only tools with their own input shaper
+# need it, so configs without one keep loading on any Klipper version.
+
+def _shaper_cfg(shaper_type):
+    """Klipper's shaper definition for a type, or None -- matched exactly as
+    the running Klipper's [input_shaper] would match it."""
+    from . import shaper_defs
+    get_shaper_cfg = getattr(shaper_defs, 'get_shaper_cfg', None)
+    if get_shaper_cfg is not None:  # newer Klipper, knows "mzv(n=3, t=0.75)"
+        return get_shaper_cfg(shaper_type)
+    return next((s for s in shaper_defs.INPUT_SHAPERS
+                 if s.name == shaper_type), None)
+
+
+def _global_damping(config, axis):
+    """damping_ratio_<axis> of the global [input_shaper] -- a tool's own
+    shaper type runs with it, so it must fit that type's limit."""
+    from . import shaper_defs
+    default = getattr(shaper_defs, 'DEFAULT_DAMPING_RATIO', 0.1)
+    if not config.has_section('input_shaper'):
+        return default
+    return config.getsection('input_shaper').getfloat(
+        f'damping_ratio_{axis}', default)
+
+
 def _parse_dock_positions(config):
     """Parse params_<dock>_<axis> options into {dock_name: {x, y, z}}.
 
@@ -210,6 +235,39 @@ class VortacTool:
         if config.get('tool_deactivate_gcode', None) is not None:
             self.tool_deactivate_gcode = gcode_macro.load_template(
                 config, 'tool_deactivate_gcode', '')
+
+        # Optional per-tool input shaper, axis -> (type, freq). vortac_manager
+        # applies it whenever this tool becomes the held one; an axis without
+        # its own values uses the global [input_shaper] settings. Type and
+        # frequency come as a pair -- a frequency is only meaningful for the
+        # shaper type it was measured for. Validated here, at startup:
+        # SET_INPUT_SHAPER refusing it would only surface mid tool change.
+        self.shaper = {}
+        for axis in 'xy':
+            type_key, freq_key = f'shaper_type_{axis}', f'shaper_freq_{axis}'
+            shaper_type = config.get(type_key, None)
+            has_freq = config.get(freq_key, None) is not None
+            if (shaper_type is not None) != has_freq:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: {type_key} and {freq_key} "
+                    f"come as a pair (SHAPER_CALIBRATE recommends both)")
+            if shaper_type is None:
+                continue
+            shaper_type = shaper_type.strip().lower()
+            cfg = _shaper_cfg(shaper_type)
+            if cfg is None:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: unsupported {type_key} "
+                    f"'{shaper_type}'")
+            max_damping = getattr(cfg, 'max_damping_ratio', None)
+            damping = _global_damping(config, axis)
+            if max_damping is not None and damping > max_damping:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: {type_key} '{shaper_type}' "
+                    f"allows damping_ratio_{axis} up to {max_damping}, but "
+                    f"[input_shaper] sets {damping}")
+            self.shaper[axis] = (
+                shaper_type, config.getfloat(freq_key, minval=0.0))
 
         if self.available and self.dock_sense_pin and self.grab_sense_pin:
             buttons = self.printer.load_object(config, 'buttons')

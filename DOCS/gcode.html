@@ -28,6 +28,7 @@ and the example print macros. Type in the filter box to narrow the overview tabl
 <tr><td class="cmd"><code>VORTAC_SET_CURRENT_TOOL TOOL=&lt;tool&gt;</code></td><td>manager</td><td>declare the held tool without moving; also activates its extruder and applies its offsets</td></tr>
 <tr><td class="cmd"><code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code></td><td>manager</td><td>forget the held tool without moving</td></tr>
 <tr><td class="cmd"><code>VORTAC_SET_TOOL_TEMP TOOL=&lt;tool&gt; TEMP=&lt;°C&gt;</code></td><td>manager</td><td>record what a tool heats to on pickup, without touching its heater; <code>TEMP=0</code> forgets it</td></tr>
+<tr><td class="cmd"><code>VORTAC_SHAPER_CALIBRATE [AXIS=…] […]</code></td><td>manager</td><td><code>SHAPER_CALIBRATE</code> with the held tool's accelerometer (<code>CHIPS="adxl345 &lt;display name&gt;"</code>); other parameters are passed through (<a href="print-calibration.html#shaper">input shaper</a>)</td></tr>
 <tr><td class="cmd"><code>VORTAC_STATUS</code></td><td>manager</td><td>report held tool, tools, dock map, detection state, dock power, status LED, calibration selection, QGL state, mesh lookup, tool temperatures and live change hooks</td></tr>
 <tr><td class="cmd"><code>VORTAC_DETECT [DEBUG=1]</code></td><td>manager</td><td>strobe the docks and rebuild the dock map (<a href="#detect">details</a>)</td></tr>
 <tr><td class="cmd"><code>VORTAC_SENSE_STATUS</code></td><td>manager</td><td>cached dock/grab sense pin states per tool, plus each dock's sense pull</td></tr>

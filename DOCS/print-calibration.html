@@ -95,8 +95,8 @@ heater and input-shaper work. Per-tool nozzle offsets follow in their own chapte
     <span class="check-sub">Every tool separately; bed PID once.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="shaper">
-    <span class="check-text"><span class="check-title">Per-tool input shaper</span>
-    <span class="check-sub">Measured per tool, applied via <code>tool_activate_gcode</code>.</span></span>
+    <span class="check-text"><span class="check-title">Input shaper</span>
+    <span class="check-sub">One global profile; own values only for tools that differ.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="toolz">
     <span class="check-text"><span class="check-title">Tool offsets</span>
@@ -281,35 +281,61 @@ SAVE_CONFIG</code></pre>
       trap</a>.</li>
 </ul>
 
-<h2 id="shaper">6 — Resonance / input shaper per tool</h2>
-<p>Every tool board carries its own ADXL345, and <code>include_with</code> namespaces it
-(<code>[adxl345]</code> → <code>[adxl345 miniGrey]</code>). But <code>[resonance_tester]</code>,
-<code>[input_shaper]</code> and <code>[shaketune]</code> are Klipper
-<strong>singletons</strong> — they cannot exist once per tool, so the tool configs skip them via
-<code>skip_sections:</code>. That gives this procedure:</p>
+<h2 id="shaper">6 — Resonance / input shaper</h2>
+<p>Every tool board carries its own ADXL345, and <code>include_with</code> names it after the
+tool's display prefix <code>&lt;name&gt;&lt;index&gt;</code> (<code>[adxl345]</code> →
+<code>[adxl345 miniGrey1]</code>). <code>[resonance_tester]</code>, <code>[input_shaper]</code>
+and <code>[shaketune]</code> are Klipper <strong>singletons</strong>, so the tool configs skip
+the template's copies via <code>skip_sections:</code> and <code>printer.cfg</code> declares them
+once.</p>
 <ol>
-  <li>Declare <code>[resonance_tester]</code> once (in <code>printer.cfg</code>), pointing at the
-      tool you are measuring — with the namespaced chip name:
-      <pre><code>[resonance_tester]
-accel_chip: adxl345 miniGrey
+  <li>In <code>printer.cfg</code> (see <code>printer.example.cfg</code>): one
+      <code>[input_shaper]</code> and one <code>[resonance_tester]</code>. Its
+      <code>accel_chip</code> is only a default — any tool's chip will do:
+      <pre><code>[input_shaper]
+
+[resonance_tester]
+accel_chip: adxl345 miniGrey1
 probe_points: 150, 150, 20</code></pre></li>
-  <li>Pick that tool up, run <code>SHAPER_CALIBRATE</code> (or Shake&amp;Tune), and note the
-      shaper type and frequencies. Repeat per tool, re-pointing <code>accel_chip</code> each
-      time.</li>
-  <li>Only one <code>[input_shaper]</code> section can exist, so apply the values at tool-change
-      time, in that tool's <code>tool_activate_gcode</code>:
+  <li>Pick a tool up and run <code>VORTAC_SHAPER_CALIBRATE</code> (needs the
+      <code>[resonance_tester]</code> from step 1). It runs
+      <code>SHAPER_CALIBRATE CHIPS="adxl345 &lt;held tool&gt;"</code> — no re-pointing, no
+      restart; other parameters (<code>AXIS=</code>, <code>MAX_SMOOTHING=</code>, …) are passed
+      through. Shake&amp;Tune has its own chip parameter (<code>ACCEL_CHIP=</code>).</li>
+  <li>Measure a second tool the same way. If both land within a few Hz, put one set of values
+      into <code>[input_shaper]</code> and you are done — identical tools usually do.</li>
+  <li>Only for a tool that differs noticeably (different extruder, hotend, mass), give it its
+      own values in its tool file. Type and frequency come as a pair per axis; an axis left
+      out uses the global value:
       <pre><code>overrides:
-  vortac_tool TN.tool_activate_gcode: SET_INPUT_SHAPER SHAPER_TYPE_X=mzv SHAPER_FREQ_X=57.8 SHAPER_TYPE_Y=mzv SHAPER_FREQ_Y=46.0</code></pre>
-      <p>Overrides are parsed <strong>one entry per line</strong>, so a multi-line G-code value
-      does not work in this format. For several commands use the JSON form of
-      <code>overrides:</code>, where <code>\n</code> separates them:</p>
-      <pre><code>overrides: {"vortac_tool TN": {"tool_activate_gcode":
-  "ACTIVATE_EXTRUDER EXTRUDER=extruder1\nSET_INPUT_SHAPER SHAPER_FREQ_X=57.8 SHAPER_FREQ_Y=46.0"}}</code></pre></li>
+  vortac_tool TN.shaper_type_x: mzv
+  vortac_tool TN.shaper_freq_x: 57.8
+  vortac_tool TN.shaper_type_y: mzv
+  vortac_tool TN.shaper_freq_y: 46.0</code></pre>
+      <p>Once any tool has its own values, <code>vortac_manager</code> runs
+      <code>SET_INPUT_SHAPER</code> every time a tool becomes the held one — tool change,
+      <code>T&lt;n&gt;</code> on the held tool, <code>VORTAC_DETECT</code> after a restart,
+      cold pickup — with that tool's values or the global ones. No tool with own values = the
+      manager never touches the shaper.</p>
+      <p>The values are checked at startup, not at the first tool change: Klipper refuses to
+      start without <code>[input_shaper]</code>, with an unknown shaper type, or when the global
+      <code>damping_ratio_x/y</code> is higher than the tool's shaper type allows (e.g.
+      <code>3hump_ei</code> takes at most 0.2). Damping stays global.</p></li>
 </ol>
+<div class="callout warn">
+  <span class="callout-title"><code>SHAPER_CALIBRATE</code> stages the global section</span>
+  <p>Klipper always stages its result for <code>[input_shaper]</code>, whichever chip measured.
+  The next <code>SAVE_CONFIG</code> writes this tool's values as the <em>global</em> default —
+  right in step 3, wrong when you are measuring a tool that gets its own values (then copy them
+  into the tool file and <code>RESTART</code> before saving anything else). The measured values
+  also go live immediately. With per-tool values in use, the next <code>T&lt;n&gt;</code>
+  replaces them with the configured ones; without, they stay until <code>RESTART</code>.</p>
+</div>
 <div class="callout">
   <span class="callout-title">Measure with the tool actually held</span>
-  <p>The moving mass includes the tool — that is the whole reason for doing this per tool. Load
-  the tool before measuring, and keep the gantry in its printing (tilted) state.</p>
+  <p>The moving mass includes the tool — that is the whole reason a tool can need its own
+  values. Load the tool before measuring, and keep the gantry in its printing (tilted)
+  state.</p>
 </div>
 
 <h2 id="next">Next: tool offsets</h2>

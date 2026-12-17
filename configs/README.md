@@ -164,6 +164,10 @@ MCU shutdown).
   overrides: `vortac_tool TN.tool_activate_gcode: …`).
 - **Extruder switching** is automatic: the manager runs `ACTIVATE_EXTRUDER`
   with the tool's injected `extruder_name` on every tool change.
+- **Per-tool input shaper** (only for a tool that differs from the global
+  `[input_shaper]` in `printer.cfg`) → `shaper_type_x/y` + `shaper_freq_x/y`
+  on `[vortac_tool <name>]` via overrides; the manager applies it on every
+  tool change. Measure with `VORTAC_SHAPER_CALIBRATE` while the tool is held.
 - **FLAT / TILT** of the gantry around dock approach is automatic.
 - **Per-tool offsets** → `nozzle_offset_x/y/z` on `[vortac_tool <name>]`
   (nozzle relative to the probe); the manager applies

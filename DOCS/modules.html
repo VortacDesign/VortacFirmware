@@ -223,6 +223,7 @@ hooks</a>.</p>
 <tr><td><code>measured_offset_x/y/z</code></td><td>(saved)</td><td>sensor-measured offsets, SAVE_CONFIG block only</td></tr>
 <tr><td><code>params_&lt;dock&gt;_x/y/z</code></td><td>(saved)</td><td>hooked/engage position per dock, written by dock calibration</td></tr>
 <tr><td><code>tool_activate_gcode</code> / <code>tool_deactivate_gcode</code></td><td>— (shared hook)</td><td>per-tool override of the manager's hooks</td></tr>
+<tr><td><code>shaper_type_x/y</code> + <code>shaper_freq_x/y</code></td><td>— (global <code>[input_shaper]</code>)</td><td>own input shaper, a type/frequency pair per axis; applied by the manager whenever the tool becomes the held one (<a href="print-calibration.html#shaper">input shaper</a>)</td></tr>
 </tbody>
 </table>
 </div>
@@ -345,6 +346,7 @@ pointer to <code>park_heater</code>.</p>
 4b  _retreat_from_dock          drop retreat_drop out of the dock plane
 5   VORTAC_GANTRY_TILT          print frame: bed mesh back
 6   ACTIVATE_EXTRUDER           automatic, from extruder_name
+    SET_INPUT_SHAPER            only once any tool sets shaper_type/freq_x|y
     SET_GCODE_OFFSET           target's offsets + live adjustment; mesh lookup follows
 7   heat, wait, prime           _pickup_temperature_and_prime
     activate hook               target tool</code></pre>

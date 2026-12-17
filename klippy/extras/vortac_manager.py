@@ -111,6 +111,7 @@
 
 import logging
 import re
+import shlex
 
 
 # Hook-on-screws dock geometry. Saved dock positions are the hooked/engage
@@ -402,6 +403,22 @@ class VortacManager:
         self.prime_speed = config.getfloat(
             'prime_speed', default=300.0, above=0.0)
 
+        # --- per-tool input shaper -------------------------------------------
+        # The global [input_shaper] values (SAVE_CONFIG block included) are
+        # the fallback for every axis a tool does not set itself. Same
+        # defaults as Klipper's input_shaper.py.
+        self.global_shaper = None
+        if config.has_section('input_shaper'):
+            shaper_cfg = config.getsection('input_shaper')
+            shared_type = shaper_cfg.get('shaper_type', 'mzv')
+            self.global_shaper = {
+                axis: (shaper_cfg.get(f'shaper_type_{axis}', shared_type),
+                       shaper_cfg.getfloat(f'shaper_freq_{axis}', 0.0))
+                for axis in 'xy'}
+        # Set at connect: True once any tool brings its own values. Without
+        # any, the manager never touches the shaper.
+        self.per_tool_shaper = False
+
         # State (populated at klippy:connect)
         self.tools = {}             # tool_id -> VortacTool
         # tool_id -> {'print_temp': float, 'retracted': bool}
@@ -513,6 +530,10 @@ class VortacManager:
         gcode.register_command(
             'VORTAC_SET_TOOL_TEMP', self.cmd_VORTAC_SET_TOOL_TEMP,
             desc="Record TOOL's print temperature (TEMP=0 forgets it)")
+        gcode.register_command(
+            'VORTAC_SHAPER_CALIBRATE', self.cmd_VORTAC_SHAPER_CALIBRATE,
+            desc="SHAPER_CALIBRATE with the held tool's accelerometer "
+                 "(other parameters are passed through)")
 
         self.printer.register_event_handler(
             'klippy:connect', self._handle_connect)
@@ -572,6 +593,15 @@ class VortacManager:
                 "which dock holds them", ', '.join(self.unmanaged_tools))
 
         self._validate_tools(indexed_tools)
+
+        self.per_tool_shaper = any(t.shaper for t in self.tools.values())
+        if self.per_tool_shaper and self.global_shaper is None:
+            raise self.printer.config_error(
+                "vortac_manager: a tool sets its own shaper_type/shaper_freq, "
+                "but there is no [input_shaper] section. Add one to "
+                "printer.cfg -- it provides SET_INPUT_SHAPER and the values "
+                "for tools without their own (see DOCS/print-calibration.html"
+                "#shaper)")
 
         self.grabber = self.printer.lookup_object('vortac_grabber', None)
         if self.grabber is None:
@@ -1567,7 +1597,7 @@ class VortacManager:
                 # A restart resets Klipper's active extruder to the primary
                 # [extruder]; the freshly detected held tool must take over
                 # or extrusion keeps checking the wrong (cold) heater.
-                self._sync_active_extruder(self.current_tool, gcmd)
+                self._sync_active_tool(self.current_tool, gcmd)
                 self.apply_held_tool_offsets(gcmd)
             elif len(grabbed_ids) == 0:
                 # A held tool without sense readings can never show up in
@@ -1716,16 +1746,40 @@ class VortacManager:
                 f"Tool {target_id} not registered or unavailable")
         self._change_to(self.tools[target_id], gcmd)
 
-    def _sync_active_extruder(self, tool, gcmd):
-        """Make Klipper's active extruder match the held tool.
+    def _sync_active_tool(self, tool, gcmd):
+        """Make Klipper's machine state match the held tool: active extruder
+        and input shaper.
 
         The full tool change does this in step 6 of _change_to; every other
         path that establishes current_tool (VORTAC_DETECT after a restart,
         VORTAC_SET_CURRENT_TOOL, the "Already on" early return) must do it
         too — otherwise G1 E and the UIs' extrude guards keep checking the
         PREVIOUS, typically cold, extruder while the manager already reports
-        the new tool. No-op when the right extruder is already active.
+        the new tool, and the shaper stays tuned for the wrong tool mass.
         """
+        self._sync_active_extruder(tool, gcmd)
+        self._apply_tool_shaper(tool)
+
+    def _apply_tool_shaper(self, tool):
+        """SET_INPUT_SHAPER for the held tool, each axis from the tool's own
+        values or else the global [input_shaper] ones. Only active once any
+        tool sets its own values. Runs on every sync on purpose (cheap, no
+        cache to go stale): a SHAPER_CALIBRATE or hand-set SET_INPUT_SHAPER
+        lasts until the next T<n>."""
+        if tool is None or not self.per_tool_shaper:
+            return
+        args = []
+        for axis in 'xy':
+            shaper_type, freq = tool.shaper.get(axis, self.global_shaper[axis])
+            # Quoted: a parameterized type ("mzv(n=3, t=0.75)") has spaces
+            args.append(f'SHAPER_TYPE_{axis.upper()}="{shaper_type}" '
+                        f'SHAPER_FREQ_{axis.upper()}={freq:.3f}')
+        self.printer.lookup_object('gcode').run_script_from_command(
+            'SET_INPUT_SHAPER ' + ' '.join(args))
+
+    def _sync_active_extruder(self, tool, gcmd):
+        """Make Klipper's active extruder match the held tool. No-op when the
+        right extruder is already active."""
         if tool is None or not tool.extruder_name:
             return
         extruder = self.printer.lookup_object(tool.extruder_name, None)
@@ -1748,7 +1802,7 @@ class VortacManager:
             # Asking for the tool already on the carriage is the UIs' way
             # of "switching" (Mainsail/KlipperScreen tool buttons send Tn)
             # — no motion, but the active extruder must still follow.
-            self._sync_active_extruder(target, gcmd)
+            self._sync_active_tool(target, gcmd)
             if (self.qgl_state is not None
                     and self.qgl_state.in_dock_frame()):
                 # Dock frame we are sitting in with nothing to change — an
@@ -2015,7 +2069,7 @@ class VortacManager:
 
         # 6. Switch active extruder, apply target offsets, run activate gcode
         if target is not None:
-            self._sync_active_extruder(target, gcmd)
+            self._sync_active_tool(target, gcmd)
             gcode.run_script_from_command(
                 f'SET_GCODE_OFFSET '
                 f'X={target.gcode_offset_x + adjust[0]:.6f} '
@@ -2897,11 +2951,44 @@ class VortacManager:
         # another tool (or none).
         self.offsets_applied = False
         self.cold_tool = None
-        self._sync_active_extruder(self.current_tool, gcmd)
+        self._sync_active_tool(self.current_tool, gcmd)
         self.apply_held_tool_offsets(gcmd)
         gcmd.respond_info(
             f"Set current Vortac tool to {self.current_tool.tool_id} "
             f"(no motion performed)")
+
+    def cmd_VORTAC_SHAPER_CALIBRATE(self, gcmd):
+        tool = self.current_tool
+        if tool is None:
+            raise gcmd.error(
+                "No tool held -- pick up the tool to measure first")
+        # include_with names the template's [adxl345] after the tool's
+        # display prefix; a hand-written config may differ.
+        chip = f"adxl345 {tool.display_name}"
+        if self.printer.lookup_object(chip, None) is None:
+            raise gcmd.error(
+                f"{tool.tool_id}: no [{chip}] section -- run "
+                f"SHAPER_CALIBRATE CHIPS=\"adxl345 <name>\" directly")
+        # An unknown command only prints a message, it does not raise -- the
+        # hint below would then claim a calibration that never ran.
+        if self.printer.lookup_object('resonance_tester', None) is None:
+            raise gcmd.error(
+                "No [resonance_tester] section -- add one to printer.cfg "
+                "(see DOCS/print-calibration.html#shaper)")
+        # Klipper strips the quotes while parsing; put them back so a value
+        # with spaces stays one parameter.
+        passed = ''.join(
+            f' {key}={shlex.quote(value)}'
+            for key, value in gcmd.get_command_parameters().items()
+            if key != 'CHIPS')
+        self.printer.lookup_object('gcode').run_script_from_command(
+            f'SHAPER_CALIBRATE CHIPS="{chip}"{passed}')
+        gcmd.respond_info(
+            f"Copy the recommended values into {tool.tool_id}'s tool file "
+            f"(overrides: vortac_tool TN.shaper_type_x / shaper_freq_x, "
+            f"likewise _y). SHAPER_CALIBRATE also staged them as the GLOBAL "
+            f"[input_shaper] values: the next SAVE_CONFIG writes them there "
+            f"unless you RESTART first.")
 
     def cmd_VORTAC_DETECT(self, gcmd):
         self._detect_tools(gcmd)
