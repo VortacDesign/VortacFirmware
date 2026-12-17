@@ -13,42 +13,43 @@
 
 <h1>Troubleshooting</h1>
 <p class="subtitle">Known failure modes, sorted by symptom. Each entry expands to cause and
-fix.</p>
+fix. Quoted messages are what Klipper prints; <code>…</code> stands for tool or dock names.</p>
 
 <h2 id="install-issues">Installation &amp; deployment</h2>
 
 <details class="fold" id="empty-configs">
   <summary><code>vortac_configs/</code> shows up empty in the config folder</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> the systemd automount hasn't been triggered yet, or the web
-    interface is showing a cached file tree.</p>
-    <p><strong>Fix:</strong> run <code>sudo ./install.sh</code> manually once more, then clear
-    your browser cache and reload the web interface — Mainsail/Fluidd caches the file tree.</p>
+    <p><strong>Cause:</strong> the systemd automount has not been triggered yet, or the web
+    interface shows a cached file tree.</p>
+    <p><strong>Fix:</strong> run <code>sudo ./install.sh</code> once more. Then clear the browser
+    cache and reload — Mainsail/Fluidd cache the file tree.</p>
   </div>
 </details>
 
-<details class="fold">
+<details class="fold" id="py-not-updated">
   <summary>Changes to a <code>.py</code> file don't take effect on the printer</summary>
   <div class="fold-body">
-    <p><strong>Checklist:</strong></p>
     <ul>
-      <li>Did the Pi actually pull? (<code>git -C ~/vortac log -1</code>)</li>
-      <li>The <code>.path</code> watcher re-runs <code>install.sh</code> on pull, but Klipper is
-          <strong>not</strong> restarted automatically: <code>sudo systemctl restart klipper</code>.</li>
-      <li>Is the file symlinked? <code>ls -la ~/klipper/klippy/extras/ | grep vortac</code>. The
-          installer <em>skips</em> files that already exist as real (non-symlink) files — remove
+      <li><strong>Did the Pi pull?</strong> <code>git -C ~/vortac log -1</code></li>
+      <li><strong>Did Klipper restart?</strong> A pull re-runs <code>install.sh</code>, but does
+          not restart Klipper: <code>sudo systemctl restart klipper</code>.</li>
+      <li><strong>Is the file a symlink?</strong>
+          <code>ls -la ~/klipper/klippy/extras/ | grep vortac</code>. The installer skips files
+          that exist as real files (<code>skip: … (exists and is not a symlink)</code>). Delete
           the stale copy and re-run <code>install.sh</code>.</li>
-      <li>New <code>.py</code> files only get linked when <code>install.sh</code> runs — after
-          adding a module, make sure it ran (a pull triggers it, or run it manually).</li>
+      <li><strong>New module?</strong> New <code>.py</code> files are linked only when
+          <code>install.sh</code> runs — a pull triggers it, or run it by hand.</li>
     </ul>
   </div>
 </details>
 
-<details class="fold">
+<details class="fold" id="invalid-section">
   <summary>Klipper error: <code>Section 'vortac_…' is not a valid config section</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> the extra isn't symlinked into Klipper's
-    <code>klippy/extras/</code> (installer never ran, or Klipper lives in a non-default path).</p>
+    <p><strong>Cause:</strong> the extra is not symlinked into Klipper's
+    <code>klippy/extras/</code>. The installer never ran, or Klipper lives in a non-default
+    path.</p>
     <p><strong>Fix:</strong> run <code>sudo ./install.sh</code> (set <code>KLIPPER_DIR</code> if
     Klipper is not at <code>~/klipper</code>), then restart Klipper.</p>
   </div>
@@ -60,60 +61,59 @@ fix.</p>
   <summary>Mainsail warns: <code>virtual_sdcard / pause_resume / gcode_macro pause … is not defined in config</code></summary>
   <div class="fold-body">
     <p><strong>Cause:</strong> Mainsail's client config (<code>mainsail.cfg</code>) is not
-    included — it provides <code>virtual_sdcard</code>, <code>pause_resume</code>,
-    <code>display_status</code> and the <code>PAUSE</code>/<code>RESUME</code>/
-    <code>CANCEL_PRINT</code> macros.</p>
-    <p><strong>Fix:</strong> add <code>[include mainsail.cfg]</code> to
-    <code>printer.cfg</code> (see <code>configs/printer.example.cfg</code>). If
-    <code>~/printer_data/config/mainsail.cfg</code> does not exist, install it via the
+    included. It provides <code>virtual_sdcard</code>, <code>pause_resume</code>,
+    <code>display_status</code> and the <code>PAUSE</code>/<code>RESUME</code>/<code>CANCEL_PRINT</code>
+    macros.</p>
+    <p><strong>Fix:</strong> add <code>[include mainsail.cfg]</code> to <code>printer.cfg</code>
+    (see <code>configs/printer.example.cfg</code>). If
+    <code>~/printer_data/config/mainsail.cfg</code> is missing, install it from the
     <a href="https://github.com/mainsail-crew/mainsail-config">mainsail-config</a> repo with a
     Moonraker <code>update_manager</code> entry, then restart Klipper.</p>
-    <p><strong>Toolchanger note:</strong> the client macros park the toolhead on pause/cancel —
-    no probing involved, so the probe guard does not interfere. If the default park corner
-    collides with a dock, set <code>variable_custom_park_x/y</code> in
-    <code>[gcode_macro _CLIENT_VARIABLE]</code>.</p>
+    <p><strong>Toolchanger note:</strong> the pause park involves no probing, so the probe guard
+    does not interfere. <code>macros.example.cfg</code> sets the park spot
+    (<code>variable_custom_park_x/y</code> in <code>[gcode_macro _CLIENT_VARIABLE]</code>) — move
+    it if it collides with a dock. Its <code>CANCEL_PRINT</code> parks the tool first.</p>
   </div>
 </details>
 
 <details class="fold" id="franken-tool">
   <summary>One "franken-tool": a board behaves as if it had the other tool's config</summary>
   <div class="fold-body">
-    <p><strong>Symptom examples:</strong> one board shut down by the other tool's sensor config;
-    LEDs or fans reacting on the wrong tool; only one tool showing up although two are
-    configured.</p>
-    <p><strong>Cause:</strong> a copied tool file where an occurrence of the old tool name was
-    missed. Klipper silently merges duplicate config sections (last value wins), so this never
-    errors on its own.</p>
+    <p><strong>Symptoms:</strong> one board shut down by the other tool's sensor config; LEDs or
+    fans reacting on the wrong tool; only one of two configured tools shows up.</p>
+    <p><strong>Cause:</strong> a copied tool file where one occurrence of the old name was
+    missed. Klipper silently merges duplicate sections (last value wins), so this never errors
+    on its own.</p>
     <p><strong>Fix:</strong> grep the new tool file for the old name and rename every
-    occurrence. With the current conventions the name only appears in <strong>two</strong>
-    headers — <code>[mcu &lt;name&gt;]</code> and <code>[include_with &lt;name&gt; …]</code> —
-    everything else (sense pins, <code>[vortac_tool &lt;name&gt;]</code>,
-    <code>extruder_name</code>) is injected from the PCB template.
-    <code>vortac_manager</code> refuses to start on the conflicts it can detect (duplicate
-    index/MCU/UUID/sense pins) — fix what it names.</p>
+    occurrence. The name appears in only <strong>two</strong> headers —
+    <code>[mcu &lt;name&gt;]</code> and <code>[include_with &lt;name&gt; …]</code>. Everything
+    else (sense pins, <code>[vortac_tool &lt;name&gt;]</code>, <code>extruder_name</code>) is
+    injected from the PCB template.</p>
+    <p><code>vortac_manager</code> refuses to start on the conflicts it can detect
+    (<code>tool identity conflicts (usually a copied tool file that was not fully renamed)</code>:
+    duplicate index, MCU, UUID or sense pins) — fix what it names.</p>
   </div>
 </details>
 
 <details class="fold" id="thermocouple-fault">
   <summary>MCU shutdown: <code>Thermocouple reader fault</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> MAX31865 RTD configuration doesn't match the board's reference
+    <p><strong>Cause:</strong> the MAX31865 RTD settings do not match the board's reference
     resistor.</p>
-    <p><strong>Fix:</strong> pairing rule of thumb — PT100 → <code>rtd_reference_r: 430</code>,
-    PT1000 → <code>rtd_reference_r: 4300</code>. Check the actual reference resistor on your
-    board and set the values via <code>overrides:</code> on the tool's
-    <code>[include_with]</code> section (see
-    <a href="configuration.html#overrides">Configuration → overrides</a>).</p>
+    <p><strong>Fix:</strong> rule of thumb — PT100 → <code>rtd_reference_r: 430</code>, PT1000 →
+    <code>rtd_reference_r: 4300</code>. Check the actual resistor on your board. Set the values
+    via <code>overrides:</code> on the tool's <code>[include_with]</code> section
+    (<a href="configuration.html#overrides">Configuration → overrides</a>).</p>
   </div>
 </details>
 
-<details class="fold">
+<details class="fold" id="section-collision">
   <summary>Section collision between tools (e.g. <code>input_shaper</code> defined twice)</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> bare Klipper singletons without a name part can't be namespaced by
-    <code>include_with</code>. The known ones (<code>resonance_tester</code>,
-    <code>input_shaper</code>, <code>shaketune</code>) are skipped automatically for
-    <code>tool_index ≥ 1</code>; anything else passes through unchanged.</p>
+    <p><strong>Cause:</strong> bare Klipper singletons without a name part cannot be namespaced
+    by <code>include_with</code>. <code>resonance_tester</code>, <code>input_shaper</code> and
+    <code>shaketune</code> are skipped automatically for <code>tool_index ≥ 1</code>; anything
+    else passes through unchanged.</p>
     <p><strong>Fix:</strong> add the section to <code>skip_sections:</code> on the colliding
     tool's <code>[include_with]</code>.</p>
   </div>
@@ -122,180 +122,204 @@ fix.</p>
 <details class="fold" id="ghost-tool">
   <summary>Tool file commented out, but <code>[vortac_tool &lt;name&gt;]</code> is still in printer.cfg's autosave block</summary>
   <div class="fold-body">
-    <p><strong>This is by design, not an error.</strong> Dock calibration
-    (<code>params_&lt;dock&gt;_x/y/z</code>) is persisted via <code>SAVE_CONFIG</code> into
-    <code>[vortac_tool &lt;name&gt;]</code> in the autosave block. When the tool's include is
-    commented out, that section remains and loads as a harmless <em>ghost</em>: no sense pins
-    configured → <code>available</code> defaults to <code>False</code>, the manager skips it, and
-    the calibration data survives until the tool returns. Don't delete it unless the tool is gone
-    for good.</p>
-    <p>Set <code>available: True</code> explicitly only for a genuinely sense-pin-less tool
-    (degraded blind-unhook mode) — never to "fix" a ghost.</p>
+    <p><strong>This is by design.</strong> Dock calibration (<code>params_&lt;dock&gt;_x/y/z</code>)
+    and measured offsets live in that autosave section. With the tool's include commented out,
+    the section loads as a harmless <em>ghost</em>: no sense pins → <code>available</code>
+    defaults to <code>False</code> → the manager skips it. The calibration survives until the
+    tool returns. Delete it only if the tool is gone for good.</p>
+    <p>Set <code>available: True</code> only for a genuinely sense-pin-less tool (degraded blind
+    mode) — never to "fix" a ghost.</p>
   </div>
 </details>
 
 <details class="fold" id="non-contiguous-indices">
   <summary>Startup error: <code>tool_index values … are not contiguous 0..N-1</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> with order-based numbering this holds by construction, so the
-    error usually means an explicit <code>tool_index:</code> was mixed with auto-numbered
-    includes (the per-printer counter ignores explicit values), or a <code>vortac_tool</code>
-    section was skipped (e.g. via <code>skip_sections:</code>) while another include already
-    counted past it.</p>
-    <p><strong>Fix:</strong> let the include order in <code>tools.cfg</code> do the numbering —
-    remove explicit <code>tool_index:</code> options from tool includes (or use them on
-    <em>all</em> tools consistently), and don't skip the template's <code>vortac_tool</code>
-    placeholder on some tools but not others.</p>
+    <p><strong>Cause:</strong> the include order in <code>tools.cfg</code> numbers the tools
+    0, 1, 2… by construction. A gap almost always means an explicit <code>tool_index:</code> was
+    mixed with auto-numbered includes — the counter ignores explicit values.</p>
+    <p><strong>Fix:</strong> remove the explicit <code>tool_index:</code> options and let the
+    include order do the numbering.</p>
+  </div>
+</details>
+
+<details class="fold" id="offset-config-errors">
+  <summary>Klipper refuses to start over tool offsets or the probe <code>z_offset</code></summary>
+  <div class="fold-body">
+    <p><strong>Cause:</strong> tool offsets are relative to the probe. Typical messages:
+    <code>[probe] z_offset must be 0</code>, <code>gcode_offset_x is no longer supported</code>,
+    or <code>Option 'nozzle_offset_x' … must be specified</code>.</p>
+    <p><strong>Fix:</strong> follow <a href="tool-offsets.html#migration">Tool Offsets →
+    Migrating</a>. A new tool needs rough <code>nozzle_offset_x/y/z</code> in its
+    <code>overrides:</code>.</p>
+    <p>A message starting with <code>[vortac_offset_cal …]</code> concerns an offset sensor: see
+    the <a href="tool-offsets.html#offset-cal-trouble">sensor troubleshooting table</a>.</p>
   </div>
 </details>
 
 <h2 id="grabber-issues">Grabber &amp; calibration</h2>
 
-<details class="fold">
+<details class="fold" id="move-no-converge">
   <summary><code>VORTAC_MOVE</code> doesn't converge, or needs many passes</summary>
   <div class="fold-body">
+    <p>With <code>CHECK=1</code> (and always for engage/disengage) it ends with
+    <code>vortac_grabber: … failed — Stopped after … passes</code>. Likely causes:</p>
     <ul>
       <li><strong>Stale or missing LUT</strong> — re-run <code>VORTAC_CALIBRATE</code> +
-          <code>SAVE_CONFIG</code>. Verify with <code>VORTAC_MESURE</code>:
+          <code>SAVE_CONFIG</code>. Check with <code>VORTAC_MESURE</code>:
           <code>lutPairs</code>/<code>finalPairs</code> must be a straight line with slope 1.</li>
-      <li><strong>Mechanical backlash</strong> — <code>VORTAC_CALIBRATE DIR=both</code> reports it
-          (<code>Backlash … mean/max</code>). If it is large, use direction-constrained modes
-          (<code>MODE=cw|ccw</code>, <code>engage_mode</code>/<code>disengage_mode</code>) and
-          calibrate with <code>DIR=</code> that direction.</li>
-      <li><strong>Lost steps</strong> (binding, too-high speed, too-low stepper current) — lost
-          steps show up as a constant surprise in the next absolute reading. Check that the
-          grabber rotates freely and reduce <code>SPEED</code>.</li>
-      <li><strong>Noisy sensor reads</strong> — increase <code>READS</code> and
+      <li><strong>Mechanical backlash</strong> — <code>VORTAC_CALIBRATE DIR=both</code> reports it.
+          If it is large, use direction-constrained modes (<code>MODE=cw|ccw</code>,
+          <code>engage_mode</code>/<code>disengage_mode</code>) and calibrate with that
+          <code>DIR=</code>.</li>
+      <li><strong>Lost steps</strong> (binding, speed too high, current too low) — they show up as
+          a constant surprise in the next reading. Check that the grabber turns freely, and lower
+          <code>SPEED</code>.</li>
+      <li><strong>Noisy sensor reads</strong> — raise <code>READS</code> and
           <code>READ_SETTLE</code>.</li>
     </ul>
   </div>
 </details>
 
-<details class="fold">
-  <summary>True angle wrong / jumps at one spot on the circle</summary>
+<details class="fold" id="angle-jumps">
+  <summary>True angle wrong, or jumps at one spot on the circle</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> LUT seam handling problems usually come from a calibration run
-    where the sensor seam fell exactly on a bin, or from an aborted calibration.</p>
-    <p><strong>Fix:</strong> re-run <code>VORTAC_CALIBRATE</code> (the default <code>PHASE</code>
-    pre-roll of half a bin places the seam between bins). Verify the full circle with
-    <code>VORTAC_MESURE SAMPLES=180</code> and plot via <code>dev_scripts/plotData.py</code> —
-    exactly one clean wrap at the 360° seam is expected.</p>
+    <p><strong>Cause:</strong> usually a calibration where the sensor seam fell exactly on a
+    bin, or an aborted calibration.</p>
+    <p><strong>Fix:</strong> re-run <code>VORTAC_CALIBRATE</code> — the default
+    <code>PHASE</code> pre-roll of half a bin puts the seam between bins. Check the full circle
+    with <code>VORTAC_MESURE SAMPLES=180</code> and <code>dev_scripts/plotData.py</code>: expect
+    exactly one clean wrap at 360°.</p>
   </div>
 </details>
 
-<details class="fold">
-  <summary>Calibration OK but zero position is off after restart</summary>
+<details class="fold" id="zero-lost">
+  <summary>Calibration OK, but the zero position is off after a restart</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> <code>SAVE_CONFIG</code> was skipped — <code>lookup_table</code>
-    and <code>zero_pos_offset</code> are only staged via <code>configfile.set</code> until then.</p>
+    <p><strong>Cause:</strong> <code>SAVE_CONFIG</code> was skipped. <code>lookup_table</code> and
+    <code>zero_pos_offset</code> are only staged until then.</p>
     <p><strong>Fix:</strong> re-run <code>VORTAC_SET_ZERO</code> (approach the reference in the
     operating direction if you use cw/ccw modes), then <code>SAVE_CONFIG</code>.</p>
+  </div>
+</details>
+
+<details class="fold" id="dock-save-refused">
+  <summary><code>VORTAC_DOCK_CAL_SAVE</code> / <code>VORTAC_DOCK_SAVE_POS</code> / <code>VORTAC_SELECT_DOCK</code> refuses</summary>
+  <div class="fold-body">
+    <div class="table-wrap">
+    <table>
+    <thead><tr><th>Message</th><th>Fix</th></tr></thead>
+    <tbody>
+    <tr><td><code>Refuse to save dock position: gantry is 'tilted'</code></td><td>dock geometry is only valid frame-flat: <code>VORTAC_GANTRY_FLAT</code> first</td></tr>
+    <tr><td><code>No calibration dock selected; run VORTAC_SELECT_DOCK first</code></td><td>run <code>VORTAC_SELECT_DOCK DOCK=dockN</code> before <code>VORTAC_DOCK_CAL_SAVE</code></td></tr>
+    <tr><td><code>dockN has no detected tool</code></td><td>the tool must sit in that dock and be detected; check with <code>VORTAC_DETECT</code></td></tr>
+    <tr><td><code>No tool selected; use TOOL=&lt;name&gt;|Tn or VORTAC_SET_CURRENT_TOOL</code></td><td><code>VORTAC_DOCK_SAVE_POS</code> without <code>TOOL=</code> needs a held tool</td></tr>
+    </tbody>
+    </table>
+    </div>
   </div>
 </details>
 
 <h2 id="detection-issues">Dock detection</h2>
 
 <details class="fold" id="detect-aborts">
-  <summary><code>VORTAC_DETECT</code> aborts before strobing</summary>
+  <summary><code>VORTAC_DETECT baseline failed: dock_sense is LOW with all dock Tool_id channels off</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> a tool already reads dock LOW while <em>all</em> dock Tool_id
-    channels are off — the mapping would be ambiguous. Usually a wiring/polarity issue on
-    <code>dock_sense_pin</code>, ambient light triggering the opto, or a dock LED channel that is
-    not actually controlled by the configured <code>argb_led</code>/<code>argb_channel</code>.</p>
-    <p><strong>Debug:</strong> <code>VORTAC_SENSE_STATUS</code> for the raw pin states,
-    <code>VORTAC_DOCK_STROBE DOCK=dockN VALUE=0</code>/<code>1</code> to toggle a single channel
-    manually, <code>VORTAC_SENSE_MONITOR DURATION=10</code> while toggling to watch transitions.
-    Check the pin inversion (<code>!miniGrey:PB15</code>) against your opto logic.</p>
+    <p><strong>Cause:</strong> a tool already reads dock LOW while every dock's sense pull is
+    off, so the mapping would be ambiguous. Usually wiring or polarity on
+    <code>dock_sense_pin</code>, or a dock LED channel that the configured
+    <code>argb_led</code>/<code>argb_channel</code> does not actually control.</p>
+    <p><strong>Debug:</strong></p>
+    <ul>
+      <li><code>VORTAC_SENSE_STATUS</code> — raw pin states.</li>
+      <li><code>VORTAC_DOCK_STROBE DOCK=dockN VALUE=0</code>/<code>1</code> — toggle one channel
+          by hand.</li>
+      <li><code>VORTAC_SENSE_MONITOR DURATION=10</code> while toggling — watch the
+          transitions.</li>
+      <li>Check the pin inversion (<code>!miniGrey:PB15</code>) against your opto logic.</li>
+    </ul>
   </div>
 </details>
 
-<details class="fold">
-  <summary>A tool never flips on its dock's strobe</summary>
+<details class="fold" id="tool-never-flips">
+  <summary>A tool never flips on its dock's strobe (<code>Missing</code> in the detection report)</summary>
   <div class="fold-body">
     <ul>
-      <li>Dock LED chain index vs. <code>dockN</code> mismatch — docks map to LED chain indices;
-          verify with <code>VORTAC_DOCK_STROBE</code> that the right physical LED lights up.</li>
-      <li>Wrong <code>argb_channel</code> (Tool_id strobe is the <code>green</code> channel by
-          default).</li>
-      <li><code>dock_strobe_time</code> too short for the opto to settle — raise it in
-          <code>[vortac_manager]</code>.</li>
+      <li><strong>LED index vs. <code>dockN</code> mismatch</strong> — docks map to LED chain
+          indices. Check with <code>VORTAC_DOCK_STROBE</code> that the right physical LED
+          reacts.</li>
+      <li><strong>Wrong <code>argb_channel</code></strong> — the sense pull is
+          <code>green</code> by default.</li>
+      <li><strong><code>dock_strobe_time</code> too short</strong> (default 0.1&nbsp;s) — raise it
+          in <code>[vortac_manager]</code>.</li>
       <li>Run <code>VORTAC_DETECT DEBUG=1</code> for per-strobe detail.</li>
     </ul>
   </div>
 </details>
 
 <details class="fold" id="sense-channel-off">
-  <summary>Unhook aborts with <code>dock contact … did not return</code> / dock reads HIGH although the tool sits fine</summary>
+  <summary>Unhook aborts with <code>dock contact for … did not return</code> / dock reads HIGH although the tool sits fine</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> <code>dock_sense</code> is <em>actively pulled low by the dock's
-    green LED channel</em> — with green off, the pad always reads HIGH regardless of pogo
-    contact, and every unhook check misinterprets that as lost contact. Typical trigger: a
-    manual <code>SET_LED</code> (or an LED effect) switched the dock's green channel off
-    between detection and the load.</p>
-    <p><strong>Check:</strong> <code>VORTAC_SENSE_STATUS</code> reports the per-dock sense pull
-    state (<code>Dock sense pull (green)</code>) and warns when any dock has it off. With
-    <code>argb_status_mode: sense</code> the blue status LED mirrors it, so a dark status LED at
-    the dock is the visual giveaway — in the other status modes blue says nothing about the sense
-    pull.</p>
-    <p><strong>Fix:</strong> the manager reconciles every dock LED at <code>klippy:ready</code>,
-    before every tool change, and after every <code>VORTAC_DETECT</code> — so on current firmware
-    this recovers automatically. Manually: <code>VORTAC_DOCK_STROBE DOCK=dockN VALUE=1</code>.</p>
+    <p><strong>Cause:</strong> <code>dock_sense</code> is pulled low by the dock's green LED
+    channel. With green off the pad always reads HIGH, whatever the pogo contact does, and every
+    unhook check reads that as lost contact. Typical trigger: a manual <code>SET_LED</code> or
+    an LED effect switched green off between detection and the load.</p>
+    <p><strong>Check:</strong> <code>VORTAC_SENSE_STATUS</code> shows each dock's
+    <code>Dock sense pull (green)</code> and warns if one is off. With
+    <code>argb_status_mode: sense</code> the blue status LED mirrors it — a dark status LED at the
+    dock gives it away. In the other status modes blue says nothing about the sense pull.</p>
+    <p><strong>Fix:</strong> the manager restores every dock LED at startup, before every tool
+    change and after every <code>VORTAC_DETECT</code>, so this recovers on its own. By hand:
+    <code>VORTAC_DOCK_STROBE DOCK=dockN VALUE=1</code>.</p>
   </div>
 </details>
 
 <details class="fold" id="no-dock-known">
   <summary>Tool change fails: <code>no dock known … — run VORTAC_DETECT</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> docks are established at runtime by <code>VORTAC_DETECT</code>
-    (<code>home_dock</code> is only an optional manual fallback), and no detection has run yet —
-    the manager has no dock to fetch the tool from or park it at.</p>
-    <p><strong>Fix:</strong> run <code>VORTAC_DETECT</code> before the first tool change — put it
-    in your <code>PRINT_START</code>. Alternatively, pin a manual fallback on the tool via
-    include_with overrides (<code>vortac_tool TN.home_dock: dockX</code>).</p>
+    <p><strong>Cause:</strong> the manager has no dock to fetch the tool from or park it at.
+    Docks come from <code>VORTAC_DETECT</code>, which normally runs by itself at startup
+    (<code>auto_detect</code>). It did not run or failed — look for
+    <code>Vortac: startup auto-detect failed (…)</code> in the console.</p>
+    <p><strong>Fix:</strong> run <code>VORTAC_DETECT</code> and fix what it reports.
+    <code>PRINT_START</code> runs it whenever the map is not valid. A manual fallback dock is
+    possible via include_with overrides (<code>vortac_tool TN.home_dock: dockX</code>).</p>
   </div>
 </details>
 
 <details class="fold" id="no-free-calibrated-dock">
-  <summary>Warning after <code>VORTAC_DETECT</code>: grabbed tool has no free dock with calibrated positions</summary>
+  <summary><code>Vortac warning: grabbed tool … has no free dock with calibrated positions</code></summary>
   <div class="fold-body">
     <p><strong>Cause:</strong> a grabbed tool is assigned the first <em>free</em> dock that has
-    <em>calibrated</em> positions for it (a previous choice — fetch origin or manual
-    <code>home_dock</code> — is kept if still free and calibrated). If every calibrated dock is
-    occupied, or no dock was ever calibrated for this tool, detection warns:
-    <code>VORTAC_UNLOAD</code> / tool changes will fail until a dock is calibrated for it or a
-    dock is freed.</p>
-    <p><strong>Fix:</strong> calibrate a dock position for the tool
-    (<a href="calibration.html#dock-positions">Calibration → Dock positions</a>, or the manual
-    <code>VORTAC_DOCK_SAVE_POS</code> fallback), or free an already-calibrated dock, then re-run
-    <code>VORTAC_DETECT</code>.</p>
+    <em>calibrated</em> positions for it. A previous choice (fetch origin or
+    <code>home_dock</code>) is kept if it is still free and calibrated. Here every calibrated
+    dock is occupied, or none was ever calibrated for this tool. <code>VORTAC_UNLOAD</code> and
+    tool changes fail until that changes.</p>
+    <p><strong>Fix:</strong> calibrate a dock for the tool
+    (<a href="calibration.html#dock-positions">Calibration → Dock positions</a>) or free a
+    calibrated dock, then re-run <code>VORTAC_DETECT</code>.</p>
   </div>
 </details>
 
 <details class="fold" id="change-refused">
-  <summary><code>refusing to park … / refusing to fetch …</code></summary>
+  <summary><code>Vortac: refusing to park …</code> / <code>Vortac: refusing to fetch …</code></summary>
   <div class="fold-body">
-    <p>The tool change aborted <em>before moving</em> because the manager's state and the sense
-    pins disagree. Four distinct refusals, all of them cheap insurance against a collision:</p>
-    <ul>
-      <li><strong>&ldquo;the dock map says X is already sitting there&rdquo;</strong> — the park
-      destination is believed occupied by another tool. Driving the held tool in would wreck
-      both.</li>
-      <li><strong>&ldquo;the dock map says X is sitting there&rdquo;</strong> (on a fetch) — the
-      target's dock is assigned to a different tool, and completing the fetch would erase that
-      tool's only occupancy record and leave its dock de-energized.</li>
-      <li><strong>&ldquo;dock_sense says it is still sitting in a dock&rdquo;</strong> — the
-      manager thinks it holds a tool that is provably still parked, so the park would drive the
-      <em>empty</em> grabber down onto it. Almost always a
-      <code>VORTAC_SET_CURRENT_TOOL</code> that does not match reality.</li>
-      <li><strong>&ldquo;grab_sense says X is still in the grabber&rdquo;</strong> — a fetch was
-      requested with a tool still on the carriage (a cleared current tool, or a detection that
-      could not see a sense-pin-less tool). It would ram the held tool into the target's
-      dock.</li>
-    </ul>
+    <p>The tool change stopped <em>before moving</em>, because the manager's state and the sense
+    pins disagree. Each refusal prevents a collision:</p>
+    <div class="table-wrap">
+    <table>
+    <thead><tr><th>Message contains</th><th>What it prevents</th></tr></thead>
+    <tbody>
+    <tr><td><code>the dock map says … is already sitting there</code> (park)</td><td>driving the held tool into a dock another tool occupies</td></tr>
+    <tr><td><code>the dock map says … is sitting there</code> (fetch)</td><td>erasing the other tool's only occupancy record and leaving its dock de-energized</td></tr>
+    <tr><td><code>dock_sense says it is still sitting in a dock</code></td><td>driving the <em>empty</em> grabber onto a tool that never left its dock — almost always a <code>VORTAC_SET_CURRENT_TOOL</code> that does not match reality</td></tr>
+    <tr><td><code>grab_sense says … is still in the grabber</code></td><td>ramming a tool still on the carriage into the target's dock (after a cleared current tool, or a sense-pin-less tool detection cannot see)</td></tr>
+    </tbody>
+    </table>
+    </div>
     <p><strong>Fix:</strong> <code>VORTAC_DETECT</code>. It rebuilds the map from the sense pins
     and resyncs the held tool, which resolves all four. If a refusal survives detection, the
-    sense wiring disagrees with physical reality — start at
-    <code>VORTAC_SENSE_STATUS</code>.</p>
+    sense wiring disagrees with reality — start at <code>VORTAC_SENSE_STATUS</code>.</p>
   </div>
 </details>
 
@@ -304,208 +328,178 @@ fix.</p>
 <details class="fold" id="mcu-missing-after-change">
   <summary>Klipper will not start: <code>Unable to connect</code> / MCU missing for one tool</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> that tool's dock is switched off and the tool is sitting in it, so
-    the board never comes up on the CAN bus. WS2812 keep their last value across a klippy
-    restart, so a dock left dead by an aborted tool change is still dead at the next
-    <code>mcu_identify</code> — and that happens <em>before</em> Klipper ever programs the dock
-    LED, so nothing in the firmware can rescue it.</p>
+    <p><strong>Cause:</strong> that tool sits in a dock whose supply is off, so its board never
+    comes up on the CAN bus. WS2812 LEDs keep their last value across a klippy restart, and
+    Klipper identifies the tool boards <em>before</em> it programs the dock LED — nothing in the
+    firmware can rescue this.</p>
     <p><strong>Fix:</strong> <strong>power-cycle the printer.</strong> That clears the LED latch,
-    and the unprogrammed state is &ldquo;powered&rdquo; by design
-    (<code>dock_power_invert</code>). Klipper then starts normally.</p>
-    <p><strong>Why it happened:</strong> normal operation cannot produce this state —
-    <code>RESTART</code> and <code>FIRMWARE_RESTART</code> are wrapped to energize every dock
-    first, and every failure path of a fetch restores the supply. Suspect one of:</p>
+    and the unprogrammed state means "powered" by design (<code>dock_power_invert</code>).</p>
+    <p><strong>Why it happened:</strong> normal operation cannot get here.
+    <code>RESTART</code> and <code>FIRMWARE_RESTART</code> energize every dock first, and every
+    failure path of a fetch restores the supply. Suspect one of:</p>
     <ul>
-      <li>a manual <code>SET_LED</code> that raised the supply channel, followed by a
-          <em>service</em> restart (<code>systemctl restart klipper</code>) — the restart guard
-          only covers the gcode commands; a service restart kills the host without running any
-          klippy code. The dock power watchdog reverts such tampering within
-          <code>dock_power_watchdog</code> seconds (default 5), so this window is nearly closed
-          on current firmware;</li>
-      <li>a hard <code>M112</code>/power loss mid-change;</li>
+      <li>a manual <code>SET_LED</code> on the supply channel followed by a <em>service</em>
+          restart (<code>systemctl restart klipper</code>), which runs no klippy code. The dock
+          power watchdog reverts such tampering within <code>dock_power_watchdog</code> seconds
+          (default 5), so the window is small;</li>
+      <li>a hard <code>M112</code> or power loss mid-change;</li>
       <li>a manual <code>VORTAC_DOCK_POWER … VALUE=0 FORCE=1</code>.</li>
     </ul>
-    <p>If it repeats without any of these, that is a bug worth reporting.</p>
+    <p>If it repeats without any of these, report it as a bug.</p>
     <div class="callout warn">
-    <p>Check <code>initial_RED: 0.0</code> in the <code>[neopixel]</code> dock section. A
-    non-zero value means &ldquo;supply cut&rdquo; on Vortac hardware and would starve every tool
-    board at startup.</p>
+    <p>Check <code>initial_RED: 0.0</code> in the <code>[neopixel dockController]</code> section of
+    <code>mcu/octopus.cfg</code>. A non-zero value means "supply cut" on Vortac hardware and
+    starves every tool board at startup.</p>
     </div>
   </div>
 </details>
 
-<details class="fold">
+<details class="fold" id="no-power-tile">
   <summary>A dock tile in KlipperScreen is red and says <code>NO POWER</code></summary>
   <div class="fold-body">
     <p><strong>Meaning:</strong> the manager believes that dock holds a tool while its supply is
-    switched off. Left alone, that board will be missing after the next restart (above).</p>
+    off. Left alone, that board is missing after the next restart (above).</p>
     <p><strong>Fix:</strong> tap the tile and confirm, or run
-    <code>VORTAC_DOCK_POWER DOCK=dockN VALUE=1</code>. Then <code>VORTAC_DETECT</code> to get a
-    clean map. Switching a dock <em>off</em> is deliberately not offered from the touchscreen.</p>
+    <code>VORTAC_DOCK_POWER DOCK=dockN VALUE=1</code>. Then <code>VORTAC_DETECT</code> for a clean
+    map. Switching a dock <em>off</em> is deliberately not offered on the touchscreen.</p>
   </div>
 </details>
 
-<details class="fold">
-  <summary><code>still hooked at dockN (attempt 3/3)</code> although nothing is stuck</summary>
+<details class="fold" id="still-hooked">
+  <summary><code>… still hooked at dockN (attempt 3/3), re-seating</code> although nothing is stuck</summary>
   <div class="fold-body">
     <p><strong>Meaning:</strong> after the checked Z lift the manager backs out by
-    <code>dock_check_ystep</code> in Y and expects <code>dock_sense</code> to go HIGH &mdash; the
-    pogo pin sliding off its landing pad is what signals a clean release. It stayed LOW, so the
-    verdict is &ldquo;hooks did not release&rdquo;, the tool is re-seated and the attempt repeats.</p>
-    <p><strong>Telling a false positive from a real bind:</strong> a real bind usually clears on
-    one of the retries or shows up as a <code>tilt</code> (dock contact lost during the lift). All
-    three attempts failing identically, with the tool visibly free on the hooks, points at the
-    step simply being too short: the pin is still on the pad. The relevant dimension is the
-    <em>Y extent of the pad</em> (plus any Y compliance of the spring-loaded dock board, which is
-    riding at the top of its travel at that moment), not the pin's own spring travel.</p>
-    <p><strong>Fix:</strong> read the checkpoints in <code>klippy.log</code>
-    (<code>vortac unhook &lt;tool&gt;: backout +2.000mm dock=LOW grab=LOW</code>) and raise
-    <code>dock_check_ystep</code> in <code>[vortac_manager]</code> (see
-    <a href="modules.html#dock-motion-options">Dock motion options</a>)
-    until <code>dock</code> reads HIGH on the first step. Raising
-    <code>dock_check_steps</code> instead gives the pin several steps to clear the pad
-    before a verdict is passed. The backout happens at Z&nbsp;+&nbsp;<code>dock_z_clearance</code>
-    with the tool off the hooks, so a longer step is not in itself risky.</p>
+    <code>dock_check_ystep</code> in Y and expects <code>dock_sense</code> to go HIGH — the pogo
+    pin sliding off its pad signals a clean release. It stayed LOW, so the tool is re-seated and
+    the attempt repeats (<code>dock_retries</code>, default 3).</p>
+    <p><strong>Real bind or false alarm?</strong> A real bind usually clears on a retry, or shows
+    up as a tilt (<code>dock contact lost during lift</code>). All three attempts failing the
+    same way, with the tool visibly free on the hooks, means the step is too short: the pin is
+    still on the pad. What matters is the <em>Y extent of the pad</em> (plus any Y play of the
+    spring-loaded dock board), not the pin's spring travel.</p>
+    <p><strong>Fix:</strong></p>
+    <ol>
+      <li>Read the checkpoints in <code>klippy.log</code>:
+          <code>vortac unhook &lt;tool&gt;: backout +2.000mm dock=LOW grab=LOW</code>.</li>
+      <li>Raise <code>dock_check_ystep</code> (default 2&nbsp;mm) in
+          <code>[vortac_manager]</code> until <code>dock</code> reads HIGH on the first step. Or
+          raise <code>dock_check_steps</code> (default 1) to give the pin several steps before
+          the verdict.</li>
+    </ol>
+    <p>The backout runs at Z&nbsp;+&nbsp;<code>dock_z_clearance</code> with the tool off the
+    hooks, so a longer step is not risky in itself. Options:
+    <a href="modules.html#dock-motion-options">Dock motion options</a>.</p>
   </div>
 </details>
 
-<details class="fold">
+<details class="fold" id="docks-stay-powered">
   <summary>Docks stay powered even though they are empty</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> by design. Only a dock <em>positively known</em> to be empty is
-    de-energized. Anything uncertain stays live: no detection has run yet, the dock was ambiguous
-    in the last pass, some tool could not be placed, or more than one tool read grabbed at once
-    (a lying <code>grab_sense</code> can hide a parked tool) — the last two cases hold
-    <em>all</em> docks on, because that tool may be sitting in a dock that read empty precisely
-    because its board was already dark.</p>
-    <p>Two configurations pin every dock on <em>permanently</em>, because detection can never
-    locate the tool in question:</p>
+    <p><strong>By design:</strong> only a dock <em>positively known</em> to be empty is switched
+    off. Anything uncertain stays live:</p>
     <ul>
-      <li>a tool with <code>available: True</code> but no sense pins (the degraded blind-unhook
-          mode) — it has no <code>dock_sense</code> to strobe;</li>
-      <li>a tool with <code>available: False</code> whose <code>[mcu&nbsp;…]</code> section is
-          still included — klippy needs that board on the bus, but this module never sees it.
-          <code>klippy.log</code> carries a warning naming it at startup.</li>
+      <li>no detection has run yet;</li>
+      <li>the dock was ambiguous in the last pass;</li>
+      <li>some tool could not be placed, or more than one tool read grabbed at once — these hold
+          <em>all</em> docks on, because the tool may sit in a dock that read empty only because
+          its board was already dark.</li>
+    </ul>
+    <p>Two setups keep every dock on <em>permanently</em>, because detection can never locate
+    the tool:</p>
+    <ul>
+      <li>a tool with <code>available: True</code> but no sense pins (degraded blind mode);</li>
+      <li>a tool with <code>available: False</code> whose <code>[mcu&nbsp;…]</code> section is still
+          included — klippy needs that board on the bus, but the manager never sees it.
+          <code>klippy.log</code> names it at startup.</li>
     </ul>
     <p><strong>Check:</strong> <code>VORTAC_STATUS</code> shows the dock power map and, in
-    brackets, which docks are being held on. Run <code>VORTAC_DETECT</code> and resolve the
+    brackets, the docks held on. Run <code>VORTAC_DETECT</code> and resolve the
     <code>Missing</code> / <code>Ambiguous</code> / <code>Unknown sense</code> lines it
     reports.</p>
   </div>
 </details>
 
-<h2 id="probing-issues">Probing &amp; gantry</h2>
+<h2 id="probing-issues">Probing, gantry &amp; offsets</h2>
 
-<details class="fold">
-  <summary><code>QUAD_GANTRY_LEVEL</code> / <code>PROBE</code> / <code>BED_MESH_CALIBRATE</code> refuses to run</summary>
+<details class="fold" id="probing-refused">
+  <summary><code>Vortac: probing refused — tool … is held</code> (QGL, bed mesh, <code>PROBE</code>)</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> this is the manager's probe guard, not an error. A tool is held
-    (logically, or a <code>grab_sense</code> pin reads grabbed). Probing with a tool would crash
-    the nozzle into the bed — the probe touch point sits above the nozzle tip.</p>
-    <p><strong>Fix:</strong> <code>VORTAC_UNLOAD</code>, probe, then pick the tool back up. If no
-    tool is physically held but the guard still triggers, check
-    <code>VORTAC_SENSE_STATUS</code> — a stuck/misconfigured <code>grab_sense_pin</code> reads as
-    grabbed — and clear a stale logical tool with
+    <p><strong>Cause:</strong> the probe guard, not a fault. A tool is held, or a
+    <code>grab_sense</code> pin reads grabbed (<code>… is reported grabbed by grab_sense</code>).
+    With a tool on, the probe touch point sits above the nozzle tip — the nozzle would hit the
+    bed first.</p>
+    <p><strong>Fix:</strong> <code>VORTAC_UNLOAD</code>, probe, then pick the tool back up.</p>
+    <p>No tool physically held? Check <code>VORTAC_SENSE_STATUS</code> — a stuck or misconfigured
+    <code>grab_sense_pin</code> reads as grabbed. Clear a stale logical tool with
     <code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code>.</p>
   </div>
 </details>
 
-<details class="fold">
-  <summary>First layer / dock approach wrong after a restart or Z-home</summary>
+<details class="fold" id="qgl-lost">
+  <summary>First layer or dock approach wrong after a restart or Z-home</summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> the FLAT/TILT state of <code>[vortac_qgl_state]</code> is RAM only.
-    A power cycle, a Klipper restart or a fresh Z-home resets it to <code>flat</code> and clears
-    the stored QGL deltas.</p>
-    <p><strong>Fix:</strong> re-run <code>QUAD_GANTRY_LEVEL</code> (with no tool held) before
-    printing. Check with <code>VORTAC_QGL_STATUS</code>. If Z was re-homed while a tool was held:
-    <code>VORTAC_UNLOAD</code> → <code>QUAD_GANTRY_LEVEL</code> → reload the tool.</p>
+    <p><strong>Cause:</strong> the FLAT/TILT state of <code>[vortac_qgl_state]</code> lives in
+    RAM. A power cycle, a Klipper restart or a fresh Z-home resets it to <code>flat</code> and
+    clears the stored QGL deltas.</p>
+    <p><strong>Fix:</strong> re-run <code>QUAD_GANTRY_LEVEL</code> (no tool held) before printing;
+    check with <code>VORTAC_QGL_STATUS</code>. If Z was re-homed with a tool held:
+    <code>VORTAC_UNLOAD</code> → <code>QUAD_GANTRY_LEVEL</code> → pick the tool again.</p>
   </div>
 </details>
 
-<details class="fold">
-  <summary>No bed mesh / gcode offset gone after a manual VORTAC_GANTRY_FLAT</summary>
+<details class="fold" id="flat-no-mesh">
+  <summary>No bed mesh / gcode offset gone after a manual <code>VORTAC_GANTRY_FLAT</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> that is the dock coordinate system doing its job —
-    <code>VORTAC_GANTRY_FLAT</code> parks the bed mesh and the gcode offset because both are
-    bed-referenced and invalid frame-flat (see
-    <a href="modules.html#vortac-qgl-state">two coordinate systems</a>).
-    <code>VORTAC_QGL_STATUS</code> shows <code>frame: dock</code>, the parked offset and
-    whether a mesh is suspended.</p>
+    <p><strong>Cause:</strong> the dock coordinate system doing its job. FLAT parks the bed mesh
+    and the gcode offset, because both are bed-referenced and invalid frame-flat
+    (<a href="modules.html#vortac-qgl-state">two coordinate systems</a>).
+    <code>VORTAC_QGL_STATUS</code> shows <code>frame: dock</code>, the parked offset and whether
+    a mesh is suspended.</p>
     <p><strong>Fix:</strong> <code>VORTAC_GANTRY_TILT</code> (or the panel's <em>Tilt</em>
-    button) hands both back — the offset is <em>added</em> on top of whatever is live, so
-    babystepping done in the dock frame survives too. A <code>QUAD_GANTRY_LEVEL</code> does
-    it as well, since QGL ends bed-tilted by definition.</p>
-    <p><strong>Lost for good only across a restart:</strong> the parked values are RAM, like
-    <code>homing_origin</code> itself. Re-run <code>QUAD_GANTRY_LEVEL</code> and
-    <code>BED_MESH_PROFILE LOAD=…</code>. If you would rather keep the toggle gantry-only,
-    set <code>manage_coordinate_system: False</code> on <code>[vortac_qgl_state]</code>.</p>
+    button) hands both back. The offset is <em>added</em> on top of what is live, so babysteps
+    made in the dock frame survive. A <code>QUAD_GANTRY_LEVEL</code> does the same — it always
+    ends bed-tilted.</p>
+    <p><strong>Lost only across a restart:</strong> the parked values live in RAM. Re-run
+    <code>QUAD_GANTRY_LEVEL</code> and <code>BED_MESH_PROFILE LOAD=…</code>. To keep the toggle
+    gantry-only, set <code>manage_coordinate_system: False</code> on
+    <code>[vortac_qgl_state]</code>.</p>
   </div>
 </details>
 
-<details class="fold">
-  <summary>Klipper refuses to start over tool offsets or the probe <code>z_offset</code></summary>
+<details class="fold" id="offset-refused">
+  <summary><code>Vortac: refused — a Z offset of … would put …</code> / <code>PROBE_CALIBRATE is disabled</code></summary>
   <div class="fold-body">
-    <p><strong>Cause:</strong> the offset model changed &mdash; tool offsets are now relative to
-    the probe. Typical messages: <code>[probe] z_offset must be 0</code>,
-    <code>gcode_offset_x is no longer supported</code>, or
-    <code>Option 'nozzle_offset_x' … must be specified</code>.</p>
-    <p><strong>Fix:</strong> follow <a href="print-calibration.html#migration">Print Calibration
-    → Migrating</a>; a new tool needs rough <code>nozzle_offset_x/y/z</code> in its
-    <code>overrides:</code>. A message starting with <code>[vortac_offset_cal …]</code> concerns
-    an offset sensor: see its <a href="print-calibration.html#offset-cal-trouble">troubleshooting
-    table</a>.</p>
+    <p><strong>Cause:</strong> with a tool held, the gcode Z offset <em>is</em> the tool's whole
+    Z offset (several mm). A change that would drop it more than 1&nbsp;mm below (2.5&nbsp;mm
+    while K is untuned) would drive the nozzle into the bed — a UI "clear Z offset", or a state
+    restored from an empty carriage. It is refused
+    (<a href="modules.html#offset-guard">offset guard</a>).</p>
+    <p><code>PROBE_CALIBRATE</code> would write a probe <code>z_offset</code>, which must stay 0.
+    The UI's "save Z offset" button still works: it folds the babystep into K.</p>
+    <p><strong>Fix:</strong> babystep with <code>Z_ADJUST</code>; reset with
+    <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code> (the message names the value). Tool Z
+    offsets come from <code>VORTAC_OFFSET_CAL</code>; fold a first-layer babystep with
+    <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>
+    (<a href="tool-offsets.html#offset-cal">Tool Offsets</a>).</p>
   </div>
 </details>
 
-<details class="fold">
-  <summary><code>SET_GCODE_OFFSET</code> refused / <code>PROBE_CALIBRATE</code> disabled</summary>
-  <div class="fold-body">
-    <p><strong>Cause:</strong> with a tool held, the G-code Z offset <em>is</em> the tool's
-    whole Z offset (several mm). A change that would drop more than 1&nbsp;mm below it (2.5&nbsp;mm while K is untuned) &mdash; a
-    UI "clear Z offset", a restored state from an empty carriage &mdash; would drive the nozzle
-    into the bed and is refused (<a href="modules.html#offset-guard">offset guard</a>).
-    <code>PROBE_CALIBRATE</code> would write a probe <code>z_offset</code>, which must stay 0.
-    (The UI's "save Z offset" button is not refused: <code>Z_OFFSET_APPLY_PROBE</code> /
-    <code>_ENDSTOP</code> fold the babystep into K.)</p>
-    <p><strong>Fix:</strong> babystep with <code>Z_ADJUST</code>, reset with
-    <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code>. Tool Z offsets come from
-    <code>VORTAC_OFFSET_CAL</code>, a first-layer babystep is folded with
-    <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (<a href="print-calibration.html#offset-cal">Print
-    Calibration</a>).</p>
-  </div>
-</details>
-
-<details class="fold">
+<details class="fold" id="offset-cal-refuses">
   <summary><code>VORTAC_OFFSET_CAL</code> refuses or stops</summary>
   <div class="fold-body">
     <p>Every message, with cause and fix, is in the
-    <a href="print-calibration.html#offset-cal-trouble">sensor troubleshooting table</a>. The
-    common ones: a tool is still warm (heater off, below 50&nbsp;°C), no QGL since the last
-    home, a rough <code>nozzle_offset_z</code> more than <code>search_range</code> off, or (XY)
-    a nozzle that came down on the Nudge pin because its XY guess is too far off.</p>
-  </div>
-</details>
-
-<details class="fold">
-  <summary><code>VORTAC_DOCK_CAL_SAVE</code> / <code>VORTAC_DOCK_SAVE_POS</code> refuses</summary>
-  <div class="fold-body">
-    <ul>
-      <li>Gantry is <code>tilted</code> — dock geometry is only valid frame-flat:
-          <code>VORTAC_GANTRY_FLAT</code> first.</li>
-      <li>No dock/tool selected — run <code>VORTAC_SELECT_DOCK DOCK=dockN</code> (which needs the
-          tool to be detected in that dock) before <code>VORTAC_DOCK_CAL_SAVE</code>.</li>
-    </ul>
+    <a href="tool-offsets.html#offset-cal-trouble">sensor troubleshooting table</a>.</p>
   </div>
 </details>
 
 <h2 id="docs-issues">These docs</h2>
 
-<details class="fold">
+<details class="fold" id="checklist-reset">
   <summary>Checkboxes don't stay checked</summary>
   <div class="fold-body">
-    <p>Checklist state is stored in your browser's <code>localStorage</code>, keyed per page. It
-    is lost if you clear site data, use a private window, or open the docs from a different
-    origin/path. Some browsers restrict <code>localStorage</code> for <code>file://</code> pages —
+    <p>Checklist state lives in your browser's <code>localStorage</code>, per page. It is lost
+    when you clear site data, use a private window, or open the docs from another origin or
+    path. Some browsers restrict <code>localStorage</code> for <code>file://</code> pages —
     serving the folder (e.g. <code>python3 -m http.server</code> in <code>DOCS/</code>) always
     works.</p>
   </div>

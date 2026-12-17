@@ -12,77 +12,121 @@
 <main><div class="content">
 
 <h1>Module Reference</h1>
-<p class="subtitle">Internals of the Klipper extras in <code>klippy/extras/</code>. For the
-command tables, see the <a href="gcode.html">G-code Reference</a>.</p>
+<p class="subtitle">Internals of the Klipper extras in <code>klippy/extras/</code>: what each
+module does, its config options, status fields and behaviour. For command syntax see the
+<a href="gcode.html">G-code Reference</a>; for step-by-step procedures follow the links in each
+section.</p>
 
 <div class="callout">
   <span class="callout-title">The Klipper plugin contract</span>
   <p>Klipper imports an extra when it sees a config section matching the file name. The factory
   functions are <code>load_config(config)</code> for singleton sections
   (<code>[vortac_grabber]</code>) and <code>load_config_prefix(config)</code> for prefix sections
-  (<code>[vortac_tool T0]</code>, <code>[include_with foo bar]</code>). Extras look up shared
-  objects via <code>printer.lookup_object(…)</code>, register commands via
+  (<code>[vortac_tool miniGrey]</code>, <code>[include_with foo bar]</code>). Extras look up
+  shared objects via <code>printer.lookup_object(…)</code>, register commands via
   <code>gcode.register_command(…)</code>, and persist tuned values via
-  <code>configfile.set(…)</code> + user-run <code>SAVE_CONFIG</code>.</p>
+  <code>configfile.set(…)</code> + a user-run <code>SAVE_CONFIG</code>.</p>
 </div>
 
-<h2 id="vortac-grabber">vortac_grabber — [vortac_grabber]</h2>
-<p>Hardware-only module: AS5047D angle sensor (SPI), closed-loop control of the
-<code>[manual_stepper grabber]</code>, LUT-based raw→true angle interpolation.</p>
-<ul>
-  <li><strong>Python API</strong> (called by the manager): <code>engage(angle=None, gcmd=None)</code>,
-      <code>disengage(gcmd=None)</code>, <code>read_angle(gcmd=None)</code>.</li>
-  <li><strong>Calibration</strong> (<code>VORTAC_CALIBRATE</code>): synchronous direct-read
-      (multi-turn, last-turn-wins, circular mean per bin). <code>DIR=both</code> (default) sweeps
-      cw then ccw, stores the per-bin circular midpoint and reports the cw/ccw spread as a
-      backlash measurement. Details in <a href="calibration.html#lut">Calibration</a>.</li>
-  <li><strong>Closed-loop moves</strong> (<code>VORTAC_MOVE</code>, engage/disengage): each pass
-      commands the full remaining error in one <code>force_move.manual_move</code>, re-measures,
-      repeats — typically 1–2 moves; lost steps show up in the next absolute reading.
-      <code>MODE=cw|ccw</code> constrained moves stop
-      <code>max(BACKOFF, GUARD_FRAC·dist)</code> short per pass so overshoot never forces an
-      extra revolution. <code>cw</code> means <em>increasing</em> true angle.</li>
-  <li><strong>Persistence:</strong> <code>lookup_table</code> and <code>zero_pos_offset</code>
-      are written via <code>configfile.set</code> → user runs <code>SAVE_CONFIG</code>.</li>
-</ul>
-
-<h3>Config options</h3>
+<h2 id="overview">Modules at a glance</h2>
 <div class="table-wrap">
 <table>
-<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<thead><tr><th>Module</th><th>Section</th><th>Job</th><th>Needed?</th></tr></thead>
 <tbody>
-<tr><td><code>angleSensor</code></td><td>(required)</td><td>name of the <code>[angle …]</code> section for the AS5047D</td></tr>
-<tr><td><code>speed</code></td><td>50</td><td>default move speed (deg/s) for closed-loop moves</td></tr>
-<tr><td><code>engage_pos</code></td><td>130</td><td>true angle for <code>VORTAC_ENGAGE</code> / <code>engage()</code></td></tr>
-<tr><td><code>disengage_pos</code></td><td>0</td><td>true angle for <code>VORTAC_DISENGAGE</code> / <code>disengage()</code></td></tr>
-<tr><td><code>engage_mode</code></td><td>shortest</td><td>direction constraint for engage: <code>shortest</code>, <code>cw</code>, <code>ccw</code></td></tr>
-<tr><td><code>disengage_mode</code></td><td>shortest</td><td>direction constraint for disengage</td></tr>
-<tr><td><code>move_tol</code></td><td>2.0</td><td>° that counts as arrived for <code>engage()</code>/<code>disengage()</code> (and default <code>TOL</code> of <code>VORTAC_MOVE</code>); missing it raises</td></tr>
-<tr><td><code>lookup_table</code></td><td>(saved)</td><td>JSON LUT <code>[[true_deg, raw_deg], …]</code> written by <code>VORTAC_CALIBRATE</code></td></tr>
-<tr><td><code>zero_pos_offset</code></td><td>0.0</td><td>offset written by <code>VORTAC_SET_ZERO</code></td></tr>
+<tr><td><a href="#vortac-grabber">vortac_grabber</a></td><td><code>[vortac_grabber]</code></td><td>Grabber hardware: angle sensor, closed-loop key moves, LUT calibration</td><td>required</td></tr>
+<tr><td><a href="#vortac-tool">vortac_tool</a></td><td><code>[vortac_tool &lt;name&gt;]</code></td><td>One logical tool: identity, sense pins, offsets, dock positions</td><td>one per tool (injected)</td></tr>
+<tr><td><a href="#vortac-manager">vortac_manager</a></td><td><code>[vortac_manager]</code></td><td>Coordinator: <code>T&lt;n&gt;</code>, dock routines, detection, dock power, offsets, guards</td><td>required</td></tr>
+<tr><td><a href="#vortac-qgl-state">vortac_qgl_state</a></td><td><code>[vortac_qgl_state]</code></td><td>Gantry flat/tilted toggle and dock/print coordinate frame</td><td>optional (recommended)</td></tr>
+<tr><td><a href="#vortac-offset-cal">vortac_offset_cal</a></td><td><code>[vortac_offset_cal &lt;name&gt;]</code></td><td>Measures tool Z/XY offsets on fixed contact sensors</td><td>optional</td></tr>
+<tr><td><a href="#include-with">include_with</a></td><td><code>[include_with &lt;ns&gt; &lt;file&gt;]</code></td><td>Instantiates one tool-board template per tool under its own MCU name</td><td>one per tool</td></tr>
+</tbody>
+</table>
+</div>
+
+<!-- ================================================================== -->
+<h2 id="vortac-grabber">vortac_grabber — [vortac_grabber]</h2>
+<p><strong>What it does:</strong> drives the grabber key. It reads the AS5047D angle sensor over
+SPI, maps raw readings to true angles through a lookup table (LUT), and turns the
+<code>[manual_stepper grabber]</code> in a closed loop until the key sits at the wanted angle.
+<strong>When you need it:</strong> always — the manager refuses to start without it. You touch it
+directly only for grabber calibration and debugging; during tool changes the manager calls its
+Python API.</p>
+
+<h3 id="grabber-api">Python API</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Call</th><th>Does</th></tr></thead>
+<tbody>
+<tr><td><code>engage(angle=None, gcmd=None, require=True)</code></td><td>Closed-loop move to <code>engage_pos</code> (or <code>angle</code>) with <code>engage_mode</code>. Returns the measured true angle.</td></tr>
+<tr><td><code>disengage(gcmd=None, require=True)</code></td><td>Same, to <code>disengage_pos</code> with <code>disengage_mode</code>.</td></tr>
+<tr><td><code>read_angle(gcmd=None)</code></td><td>One synchronous SPI read; true angle incl. <code>zero_pos_offset</code>, in [0, 360).</td></tr>
 </tbody>
 </table>
 </div>
 <div class="callout tip">
-  <span class="callout-title">engage()/disengage() report success</span>
-  <p>Both return the measured final angle and <strong>raise</strong> when the closed loop did not
-  land within <code>move_tol</code> — the closed loop itself only ever <em>reported</em> a failed
-  convergence and returned. Verification therefore lives in one place instead of in every caller:
-  the manager calls <code>disengage()</code> before entering a dock and <code>engage()</code>
-  before lifting a tool, and a stalled stepper or bad angle reading stops the tool change right
-  there. <code>CHECK=0</code> on <code>VORTAC_ENGAGE</code>/<code>VORTAC_DISENGAGE</code>/<code>VORTAC_MOVE</code>
-  downgrades it to a report for manual work.</p>
+  <span class="callout-title">engage()/disengage() report success by raising</span>
+  <p>With <code>require=True</code> (the default) both <strong>raise</strong> when the key does
+  not land within <code>move_tol</code>. The manager therefore needs no own check: it calls
+  <code>disengage()</code> before entering a dock and <code>engage()</code> before lifting a
+  tool, and a stalled stepper or a bad angle reading stops the tool change right there.
+  <code>CHECK=0</code> on <code>VORTAC_ENGAGE</code> / <code>VORTAC_DISENGAGE</code> /
+  <code>VORTAC_MOVE</code> passes <code>require=False</code> and downgrades the failure to a
+  report, for manual work only.</p>
 </div>
+
+<h3 id="grabber-closed-loop">Closed-loop moves</h3>
+<p>Each pass commands the whole remaining error in one <code>force_move.manual_move</code>,
+then re-measures. That is typically one or two moves; lost steps show up in the next absolute
+reading. <code>cw</code> means <em>increasing</em> true angle.</p>
+<p>Direction-constrained moves (<code>MODE=cw|ccw</code>) stop short on every pass by
+<code>max(BACKOFF, GUARD_FRAC × distance)</code>, so an overshoot never forces an extra
+revolution. <code>BACKOFF</code> defaults to half of <code>TOL</code>, <code>GUARD_FRAC</code>
+to 0.05. All <code>VORTAC_MOVE</code> parameters: <a href="gcode.html#move">G-code
+Reference</a>.</p>
+
+<h3 id="grabber-calibration">Calibration and persistence</h3>
+<p><code>VORTAC_CALIBRATE</code> builds the LUT from synchronous direct reads: multi-turn,
+last turn wins, circular mean per bin. <code>DIR=both</code> (default) sweeps cw, then ccw,
+stores the per-bin circular midpoint and reports the cw/ccw spread as a backlash measurement.
+<code>VORTAC_SET_ZERO</code> stores the current angle as <code>zero_pos_offset</code>. Both
+write through <code>configfile.set</code>; run <code>SAVE_CONFIG</code> to keep them. Procedure:
+<a href="calibration.html#lut">Calibration → LUT</a> and
+<a href="calibration.html#zero">Zero position</a>.</p>
+
+<h3 id="grabber-options">Config options</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>angleSensor</code></td><td>(required)</td><td>name of the <code>[angle …]</code> section of the AS5047D; that section must come <em>before</em> <code>[vortac_grabber]</code></td></tr>
+<tr><td><code>speed</code></td><td>50</td><td>default speed of closed-loop moves (deg/s, integer)</td></tr>
+<tr><td><code>engage_pos</code></td><td>130</td><td>true angle for <code>VORTAC_ENGAGE</code> / <code>engage()</code> (integer)</td></tr>
+<tr><td><code>disengage_pos</code></td><td>0</td><td>true angle for <code>VORTAC_DISENGAGE</code> / <code>disengage()</code> (integer)</td></tr>
+<tr><td><code>engage_mode</code></td><td>shortest</td><td>direction constraint for engage: <code>shortest</code>, <code>cw</code> or <code>ccw</code></td></tr>
+<tr><td><code>disengage_mode</code></td><td>shortest</td><td>direction constraint for disengage</td></tr>
+<tr><td><code>move_tol</code></td><td>2.0</td><td>° that count as arrived for <code>engage()</code>/<code>disengage()</code>, and the default <code>TOL</code> of <code>VORTAC_MOVE</code> (&gt; 0, max 30); missing it raises</td></tr>
+<tr><td><code>lookup_table</code></td><td>(saved)</td><td>JSON LUT <code>[[true_deg, raw_deg], …]</code>, written by <code>VORTAC_CALIBRATE</code></td></tr>
+<tr><td><code>zero_pos_offset</code></td><td>0.0</td><td>offset written by <code>VORTAC_SET_ZERO</code></td></tr>
+<tr><td><code>steps_per_rev</code> / <code>sample_count</code></td><td>360 / 180</td><td>accepted for old configs but unused — <code>VORTAC_CALIBRATE</code> takes <code>SAMPLES=</code> (default 180)</td></tr>
+</tbody>
+</table>
+</div>
+<p>Stale <code>params_*</code> options from the pre-refactor era are absorbed silently (dock
+positions now live on <code>[vortac_tool]</code>).</p>
+
+<h3 id="grabber-status">Status (<code>printer.vortac_grabber</code>)</h3>
+<p><code>name</code>, <code>engage_pos</code>, <code>disengage_pos</code>,
+<code>zero_pos_offset</code>, <code>has_lookup_table</code>.</p>
 
 <details class="fold">
   <summary>Deep dive: angle math on a circle</summary>
   <div class="fold-body">
     <p>All angle math wraps to <code>[0, 360)</code> and must handle seam crossings. The
     <code>wrap360</code> / <code>wrap180</code> / <code>circ_mean</code> helpers in
-    <code>vortac_grabber.py</code> are the reference implementations —
-    <code>_measured_to_true</code> does wrap-aware circular interpolation across the LUT,
-    including entries that straddle the 0°/360° seam. <code>read_raw</code> builds 16-bit AS5047D
-    SPI commands (with parity bit) and returns the angle in degrees at 14-bit precision.</p>
+    <code>vortac_grabber.py</code> are the reference implementations.
+    <code>_measured_to_true</code> interpolates wrap-aware across the LUT, including entries
+    that straddle the 0°/360° seam. <code>read_raw</code> builds 16-bit AS5047D SPI commands
+    (with parity bit) and returns the angle in degrees at 14-bit precision.</p>
   </div>
 </details>
 
@@ -90,425 +134,560 @@ command tables, see the <a href="gcode.html">G-code Reference</a>.</p>
   <summary>Deep dive: the standard stepper-nudge pattern</summary>
   <div class="fold-body">
     <p>The grabber stepper is never driven through the kinematics path. The standard pattern is
-    <code>force_move.manual_move(stepper, distance, speed)</code> followed by
-    <code>toolhead.wait_moves()</code> and a small <code>dwell</code> to let the sensor settle
-    before reading. Keep this pattern for any new grabber motion code.</p>
+    <code>force_move.manual_move(stepper, distance, speed)</code>, then
+    <code>toolhead.wait_moves()</code> and a small <code>dwell</code> so the sensor settles
+    before the read. Keep this pattern for any new grabber motion code.</p>
   </div>
 </details>
 
+<!-- ================================================================== -->
 <h2 id="vortac-tool">vortac_tool — [vortac_tool &lt;name&gt;]</h2>
-<p>Per-tool logical definition. Normally <strong>injected by <code>include_with</code></strong>
-from the PCB template's <code>[vortac_tool TN]</code> placeholder (identity auto-filled); a
-statically written <code>[vortac_tool T0]</code> still works. The tool <em>hardware</em> must
-already be present in normal Klipper config (<code>[mcu &lt;name&gt;]</code> plus
-<code>[include_with &lt;name&gt; …]</code>) before this extra loads — Klipper registers MCU pin
-chips before extras run.</p>
+<p><strong>What it does:</strong> describes one logical tool — who it is (index, MCU, extruder),
+its two sense pins, its nozzle offsets and its saved dock positions. It also reads the sense
+pins and offers that state to the manager. <strong>When you need it:</strong> one per tool, but
+you rarely write it yourself: <a href="#include-with">include_with</a> injects it from the
+template's <code>[vortac_tool TN]</code> placeholder. A static
+<code>[vortac_tool T0]</code> still works.</p>
+<p>The tool <em>hardware</em> (<code>[mcu &lt;name&gt;]</code> plus the
+<code>[include_with …]</code> sections) must already exist in the normal Klipper config —
+Klipper registers MCU pin chips before extras run.</p>
+
+<h3 id="tool-identity">Identity</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Field</th><th>Injected by include_with</th><th>Static section fallback</th></tr></thead>
+<tbody>
+<tr><td><code>tool_index</code></td><td>next value of the per-printer include counter</td><td>trailing number of the section name (<code>T1</code> → 1)</td></tr>
+<tr><td><code>mcu_name</code></td><td>the namespace</td><td><code>tool&lt;index&gt;</code></td></tr>
+<tr><td><code>display_name</code></td><td><code>&lt;namespace&gt;&lt;index&gt;</code> (dashboard prefix)</td><td><code>mcu_name</code> (+ index if it has no trailing digit)</td></tr>
+<tr><td><code>extruder_name</code></td><td>the renamed <code>[extruder]</code></td><td><code>extruder</code> / <code>extruder&lt;index&gt;</code></td></tr>
+<tr><td><code>canbus_uuid</code></td><td>copied from the static <code>[mcu &lt;namespace&gt;]</code></td><td>empty</td></tr>
+<tr><td><code>home_dock</code></td><td>— (optional override only)</td><td><code>dock&lt;N&gt;</code> from the section name's trailing number</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>home_dock</code> is deliberately <strong>not</strong> derived from
+<code>tool_index</code>: the index follows include order and can shift, the physical dock does
+not. Docks are established at runtime by <a href="#detection"><code>VORTAC_DETECT</code></a>; a
+manual fallback can be pinned via an include_with override
+(<code>vortac_tool TN.home_dock: dockX</code>). Address the tool's hardware index-proof in macros
+via <code>{tool.display_name}_logo_rgb</code>.</p>
+
+<h3 id="tool-availability">Availability and ghost sections</h3>
+<p><code>available</code> defaults to <code>True</code> only when <em>both</em> sense pins are
+configured. That makes a leftover autosave-only section harmless: when a tool file is commented
+out, its SAVE_CONFIG'd <code>params_*</code> dock positions stay in <code>printer.cfg</code> and
+load as a "ghost" — no sense pins, <code>available=False</code>, calibration kept until the tool
+file returns. The manager skips unavailable tools. A genuinely sense-pin-less tool (blind
+hook/unhook) must set <code>available: True</code> explicitly.</p>
+
+<h3 id="tool-nozzle-offsets">Nozzle offsets</h3>
+<p><code>nozzle_offset_x/y/z</code> is the nozzle position relative to the probe (probe minus
+nozzle). It is required for every available tool and normally set via include_with overrides;
+ghosts default to 0. The applied G-code offset is
+<code>nozzle_offset − [probe] x/y_offset</code> for XY and the Z offset as is — see the
+<a href="#probe-z-check">offset model</a> and <a href="tool-offsets.html#model">Tool Offsets</a>.</p>
 <ul>
-  <li><strong>Identity:</strong> injected sections get <code>tool_index</code>,
-      <code>mcu_name</code>, <code>display_name</code>
-      (<code>&lt;namespace&gt;&lt;index&gt;</code> — the dashboard prefix of the injected hardware
-      sections, also exposed via <code>get_status</code>; address hardware index-proof in macros
-      via <code>{tool.display_name}_logo_rgb</code>) and <code>extruder_name</code> from
-      <code>include_with</code>; static
-      <code>[vortac_tool T1]</code> sections derive them from the trailing number
-      (<code>T1</code> → index 1, <code>tool1</code>, <code>extruder1</code>,
-      <code>home_dock=dock1</code>). <code>home_dock</code> is <strong>not</strong> derived from
-      the (order-based, unstable) <code>tool_index</code> and is <strong>optional</strong> —
-      docks are established at runtime by <code>VORTAC_DETECT</code>; a manual fallback can be
-      pinned via include_with overrides (<code>vortac_tool TN.home_dock: dockX</code>).</li>
-  <li><strong>Availability &amp; ghosts:</strong> <code>available:</code> defaults to
-      <code>True</code> only when <em>both</em> sense pins are configured. A leftover
-      autosave-only section (a commented-out tool whose SAVE_CONFIG'd <code>params_*</code> dock
-      positions remain in <code>printer.cfg</code>) therefore loads harmlessly as a "ghost":
-      <code>tool_index=None</code>, <code>available=False</code>, calibration preserved until the
-      tool file returns. A genuinely sense-pin-less tool (degraded blind-unhook mode) must set
-      <code>available: True</code> explicitly.</li>
-  <li><strong>Nozzle offsets:</strong> <code>nozzle_offset_x/y/z</code> &mdash; the nozzle
-      position relative to the probe (probe minus nozzle), required for every available tool,
-      set via include_with overrides. The old <code>gcode_offset_*</code> keys are refused with
-      the conversion rule, so an unconverted tool file stops klippy instead of crashing the
-      nozzle. A <code>measured_offset_z</code> (SAVE_CONFIG block, written by
-      <a href="#vortac-offset-cal">vortac_offset_cal</a>) wins over the rough Z, a
-      <code>measured_offset_x</code>/<code>_y</code> pair over the rough X/Y (one without the
-      other is a config error). Ghost sections need no offsets (they default to 0). Exposed in
-      the status as the effective <code>nozzle_offset_x/y</code> and
-      <code>gcode_offset_x/y/z</code>, and <code>measured_offset_x/y/z</code> (<code>None</code>
-      until measured).</li>
-  <li><strong>Per-dock storage:</strong> <code>params_&lt;dock&gt;_&lt;x|y|z&gt;</code>
-      (persisted via <code>configfile.set</code> + SAVE_CONFIG; keyed by tool NAME, so calibration
-      survives renumbering). Manager-facing API: <code>get_dock_pos(dock, axis)</code>,
-      <code>has_dock_pos(dock)</code>, <code>save_dock_pos(dock, x, y, z)</code>.</li>
-  <li><strong>Templates:</strong> <code>tool_activate_gcode</code> /
-      <code>tool_deactivate_gcode</code> — run by the manager around the dock motion. Jinja
-      context: <code>tool</code> (this VortacTool), <code>dock=None</code>,
-      <code>params</code>. <strong>Optional here.</strong> Absent, the manager's own templates
-      of the same name run instead (themselves optional). A tool spells one out only to deviate;
-      it then replaces the shared one for that tool (empty value = run nothing). Reported as
-      <code>has_activate_gcode</code> / <code>has_deactivate_gcode</code> in the tool's status.
-      Note these hooks carry no safety role — the temperature wait and the retract pairing are
-      the manager's, and cannot be switched off by leaving a hook empty.</li>
+  <li><strong>Measured values win:</strong> <code>measured_offset_z</code> (SAVE_CONFIG block,
+      written by <a href="#vortac-offset-cal">vortac_offset_cal</a>) replaces the rough Z; a
+      <code>measured_offset_x</code>/<code>_y</code> pair replaces the rough X/Y. One of the pair
+      without the other is a config error.</li>
+  <li><strong>Old keys are refused:</strong> <code>gcode_offset_x/y/z</code> stops klippy with
+      the conversion rule, so an unconverted tool file cannot crash the nozzle
+      (<a href="tool-offsets.html#migration">migration</a>).</li>
+  <li>Measured values change only through the manager's <code>set_tool_offset_z</code> /
+      <code>set_tool_offset_xy</code>, which keep a held tool's live offset in step.</li>
 </ul>
 
-<h2 id="vortac-manager">vortac_manager — [vortac_manager]</h2>
-<p>The coordinator. At <code>klippy:connect</code> it discovers all
-<code>[vortac_tool *]</code> sections (only those with <code>available=True</code>; ghosts are
-skipped), the grabber (required), and <code>[vortac_qgl_state]</code> (optional), then registers
-a <code>T&lt;tool_index&gt;</code> command for every available tool — the command comes from the
-INDEX, tool ids are names like <code>miniGrey</code>. <code>TOOL=</code> parameters
-accept the tool name (case-insensitive), <code>T&lt;n&gt;</code>, or a bare index.
-<code>VORTAC_STATUS</code> lists tools as <code>&lt;name&gt; (T&lt;index&gt;)</code>.</p>
+<h3 id="tool-hooks">Activate/deactivate hooks</h3>
+<p><code>tool_activate_gcode</code> / <code>tool_deactivate_gcode</code> are optional. Absent,
+the manager's shared templates of the same name run instead (themselves optional). A tool
+spells one out only to deviate; it then replaces the shared one for that tool, and an empty
+value means "run nothing". Jinja context: <code>tool</code> (this VortacTool),
+<code>dock=None</code>, <code>params</code>. The hooks carry no safety role — the temperature
+wait and the retract are the manager's own (<a href="#tool-temperature">Temperature and
+retract</a>). User guide: <a href="first-print.html#tool-hooks">First Print → Tool
+hooks</a>.</p>
 
-<h3>Config options</h3>
+<h3 id="tool-options">Config options</h3>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>dock_count</code></td><td>(required)</td><td>number of docks (dock0…dockN-1, mapped to LED chain indices)</td></tr>
+<tr><td><code>tool_index</code>, <code>mcu_name</code>, <code>display_name</code>, <code>extruder_name</code>, <code>canbus_uuid</code></td><td>injected / derived</td><td>identity, see <a href="#tool-identity">table above</a></td></tr>
+<tr><td><code>home_dock</code></td><td>— (static: <code>dock&lt;N&gt;</code>)</td><td>optional park-dock fallback</td></tr>
+<tr><td><code>dock_sense_pin</code></td><td>—</td><td>dock Tool_id after opto logic; LOW = in dock contact</td></tr>
+<tr><td><code>grab_sense_pin</code></td><td>—</td><td>default HIGH, pulled LOW by the grabber on the held tool</td></tr>
+<tr><td><code>available</code></td><td>True if both sense pins set</td><td>whether the manager uses this tool</td></tr>
+<tr><td><code>nozzle_offset_x/y/z</code></td><td>(required if available)</td><td>nozzle relative to the probe (mm)</td></tr>
+<tr><td><code>measured_offset_x/y/z</code></td><td>(saved)</td><td>sensor-measured offsets, SAVE_CONFIG block only</td></tr>
+<tr><td><code>params_&lt;dock&gt;_x/y/z</code></td><td>(saved)</td><td>hooked/engage position per dock, written by dock calibration</td></tr>
+<tr><td><code>tool_activate_gcode</code> / <code>tool_deactivate_gcode</code></td><td>— (shared hook)</td><td>per-tool override of the manager's hooks</td></tr>
+</tbody>
+</table>
+</div>
+<p>Dock positions are keyed by the tool <em>name</em>, so calibration survives renumbering.</p>
+
+<h3 id="tool-api">Python API and status</h3>
+<p>Used by the manager: <code>is_docked()</code>, <code>is_grabbed()</code> (sense pin reads
+LOW), <code>sense_ready()</code> (both pins have reported), <code>get_dock_pos(dock, axis)</code>
+(raises if missing), <code>has_dock_pos(dock)</code>, <code>save_dock_pos(dock, x, y, z)</code>.</p>
+<p>Status (<code>printer["vortac_tool &lt;name&gt;"]</code>): <code>tool_id</code>,
+<code>tool_index</code>, <code>mcu_name</code>, <code>canbus_uuid</code>,
+<code>extruder_name</code>, <code>display_name</code>, <code>available</code>,
+<code>home_dock</code>, <code>nozzle_offset_x/y</code> (effective),
+<code>gcode_offset_x/y/z</code> (applied), <code>measured_offset_x/y/z</code>
+(<code>None</code> until measured), <code>has_activate_gcode</code>,
+<code>has_deactivate_gcode</code>, <code>dock_positions</code>,
+<code>dock_sense_state</code>, <code>grab_sense_state</code> (<code>None</code> until the
+board reports; <code>False</code> = LOW).</p>
+
+<!-- ================================================================== -->
+<h2 id="vortac-manager">vortac_manager — [vortac_manager]</h2>
+<p><strong>What it does:</strong> everything that coordinates tools. It registers
+<code>T&lt;n&gt;</code>, runs the dock routines (park and fetch), detects which tool sits in
+which dock, switches the dock power, applies tool offsets and handles temperature and retract
+around a tool change. It also guards probing and the G-code offset. <strong>When you need
+it:</strong> always — it is the toolchanger.</p>
+
+<h3 id="manager-startup">Startup</h3>
+<p>At <code>klippy:connect</code> the manager discovers every <code>[vortac_tool *]</code>
+section (only <code>available=True</code> tools; ghosts are skipped), the grabber (required)
+and <code>[vortac_qgl_state]</code> (optional). It then registers a
+<code>T&lt;tool_index&gt;</code> command for every available tool — the command comes from the
+<em>index</em>, tool ids are names like <code>miniGrey</code>. <code>TOOL=</code> parameters
+accept the tool name (case-insensitive), <code>T&lt;n&gt;</code> or a bare index.</p>
+<p>At <code>klippy:ready</code> it switches the sense pull on at every dock, starts the
+<a href="#dock-power">dock power watchdog</a> and, with <code>auto_detect</code>, runs
+<code>VORTAC_DETECT</code> after <code>auto_detect_delay</code> seconds. A channel that the
+neopixel's <code>color_order</code> never transmits is logged as a warning.</p>
+
+<h3 id="identity-validation">Identity validation</h3>
+<p>Klipper merges duplicate config sections silently (last value wins), so a copied but not
+fully renamed tool file never errors on its own. The manager catches the detectable leftovers
+and fails at startup if:</p>
+<ul>
+  <li>two tools share a <code>tool_index</code>, <code>mcu_name</code>,
+      <code>canbus_uuid</code>, <code>dock_sense_pin</code> or <code>grab_sense_pin</code>;</li>
+  <li>the indices of the non-ghost tools are not contiguous 0..N−1 (Klipper's
+      <code>extruder</code>/<code>extruder&lt;N&gt;</code> contract; holds by construction with
+      order-based numbering);</li>
+  <li>an available tool has no <code>tool_index</code>;</li>
+  <li>a tool's <code>mcu_name</code> has no matching <code>[mcu …]</code> section.</li>
+</ul>
+<p>An unavailable tool whose <code>[mcu]</code> is still included is not an error, but
+detection can never locate it, so it keeps every dock powered
+(<a href="#dock-power-failsafe">fail-safe rules</a>).</p>
+
+<h3 id="manager-options">Config options</h3>
+<p>Dock geometry and feedrates are in their own table under
+<a href="#dock-motion-options">Dock motion options</a>.</p>
+
+<h4 id="manager-options-leds">Dock LEDs and detection</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>dock_count</code></td><td>(required)</td><td>number of docks, <code>dock0</code>…<code>dockN-1</code>, mapped to LED chain indices (≥ 1)</td></tr>
 <tr><td><code>argb_led</code></td><td>—</td><td>neopixel chain carrying the dock LEDs</td></tr>
-<tr><td><code>argb_channel</code></td><td>green</td><td>sense-pull channel (active-low pad)</td></tr>
-<tr><td><code>argb_status_channel</code></td><td>blue</td><td>status LED channel (<code>none</code> disables it)</td></tr>
-<tr><td><code>argb_status_mode</code></td><td>sense</td><td>what the status LED shows: <code>sense</code> (mirrors the sense pull), <code>power</code> (lit while the dock feeds its tool board), <code>detected</code> (full = tool detected, dim = confirmed empty, off = map not trustworthy)</td></tr>
-<tr><td><code>argb_status_dim</code></td><td>0.15</td><td>brightness of the &ldquo;confirmed empty&rdquo; level in <code>detected</code> mode</td></tr>
-<tr><td><code>dock_power_mode</code></td><td>off</td><td><code>off</code> / <code>occupancy</code> / <code>handover</code> &mdash; see <a href="#dock-power">Dock power</a>; any mode except <code>off</code> requires <code>argb_led</code> and a <code>dock_power_channel</code> (startup error otherwise)</td></tr>
-<tr><td><code>dock_power_channel</code></td><td>red</td><td>channel gating the parked tool board's supply</td></tr>
-<tr><td><code>dock_power_invert</code></td><td>True</td><td>channel HIGH cuts the supply, 0.0 = powered (Vortac hardware; do not flip, see below)</td></tr>
-<tr><td><code>dock_power_settle</code></td><td>0.25</td><td>seconds to wait after energizing a dock before relying on the board</td></tr>
-<tr><td><code>dock_power_watchdog</code></td><td>5.0</td><td>seconds between supply-channel checks against the policy (reverts manual <code>SET_LED</code> tampering); 0 disables</td></tr>
-<tr><td><code>dock_seat_press</code></td><td>0.0</td><td>mm of overtravel below the hooked Z after a seated hook-in, pressing the hooks into their seat before the grabber releases; 0 disables</td></tr>
-<tr><td><code>dock_strobe_time</code></td><td>0.10</td><td>seconds to wait after each strobe change</td></tr>
-<tr><td><code>auto_detect</code></td><td>True</td><td>run <code>VORTAC_DETECT</code> automatically after startup, so the dock map exists without a manual step</td></tr>
-<tr><td><code>auto_detect_delay</code></td><td>3.0</td><td>seconds after <code>klippy:ready</code> before the auto-detect runs (lets the tool boards deliver their first sense readings)</td></tr>
+<tr><td><code>argb_channel</code></td><td>green</td><td>sense-pull channel (active-low pad); <code>red</code>/<code>green</code>/<code>blue</code>/<code>white</code></td></tr>
+<tr><td><code>argb_status_channel</code></td><td>blue</td><td>status LED channel; <code>none</code> disables it</td></tr>
+<tr><td><code>argb_status_mode</code></td><td>sense</td><td><code>sense</code> mirrors the sense pull; <code>power</code> lit while the dock feeds its board; <code>detected</code> full = tool detected, dim = confirmed empty, off = map not trustworthy</td></tr>
+<tr><td><code>argb_status_dim</code></td><td>0.15</td><td>brightness of "confirmed empty" in <code>detected</code> mode (0–1)</td></tr>
+<tr><td><code>dock_strobe_time</code></td><td>0.10</td><td>s to wait after each strobe change during detection</td></tr>
+<tr><td><code>auto_detect</code></td><td>True</td><td>run <code>VORTAC_DETECT</code> automatically after startup</td></tr>
+<tr><td><code>auto_detect_delay</code></td><td>3.0</td><td>s after <code>klippy:ready</code> before the auto-detect runs, so the tool boards have reported their sense pins</td></tr>
 </tbody>
 </table>
 </div>
 
-<h3>Identity validation</h3>
-<p>Startup fails with a clear message if two tools share a <code>tool_index</code>,
-<code>mcu_name</code>, <code>canbus_uuid</code>, or sense pin, if the non-ghost tools' indices
-are not contiguous 0..N-1 (Klipper's extruder-naming contract; holds by construction with
-order-based numbering), if an available tool lacks <code>tool_index</code>, or if a tool's
-<code>mcu_name</code> has no matching <code>[mcu …]</code> section. Klipper itself merges duplicate config sections silently (last
-value wins), so a copied-but-not-fully-renamed tool file never errors on its own — this guard
-catches the detectable leftovers.</p>
+<h4 id="manager-options-power">Dock power</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>dock_power_mode</code></td><td>off</td><td><code>off</code> / <code>occupancy</code> / <code>handover</code>, see <a href="#dock-power">Dock power</a>. Any mode but <code>off</code> needs <code>argb_led</code> and a <code>dock_power_channel</code> (startup error otherwise)</td></tr>
+<tr><td><code>dock_power_channel</code></td><td>red</td><td>channel gating the parked tool board's supply; must differ from the sense and status channels</td></tr>
+<tr><td><code>dock_power_invert</code></td><td>True</td><td>channel HIGH cuts the supply, 0.0 = powered (Vortac hardware — <a href="#dock-power">do not flip</a>)</td></tr>
+<tr><td><code>dock_power_settle</code></td><td>0.25</td><td>s to wait after energizing a dock before relying on its board</td></tr>
+<tr><td><code>dock_power_watchdog</code></td><td>5.0</td><td>s between supply-channel checks against the policy (reverts manual <code>SET_LED</code> tampering); 0 disables</td></tr>
+<tr><td><code>dock_seat_press</code></td><td>0.0</td><td>mm of overtravel below the hooked Z after a seated hook-in, pressing the hooks into their seat (0–2); 0 disables</td></tr>
+</tbody>
+</table>
+</div>
 
-<h3>Tool-change sequence (<code>_change_to</code>)</h3>
-<pre><code>_ensure_sense_active (reconcile all dock LEDs: sense pull, supply, status)
-→ tool_deactivate_gcode
-→ VORTAC_GANTRY_FLAT
-→ SET_GCODE_OFFSET X=0 Y=0 Z=0 (capture live adjustment, zero for dock motion)
-→ suspend bed mesh (move transform — would shift dock Z)
-→ _park_at_dock(current)
-→ _fetch_from_dock(target)
-→ VORTAC_GANTRY_TILT
-→ restore bed mesh
-→ ACTIVATE_EXTRUDER EXTRUDER=&lt;extruder_name&gt; (automatic)
-→ SET_GCODE_OFFSET (per-tool offsets + captured live adjustment)
-→ BED_MESH_OFFSET (automatic: mesh lookup follows the nozzle)
-→ tool_activate_gcode</code></pre>
+<h4 id="manager-options-temp">Temperature, retract and hooks</h4>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>park_heater</code></td><td>off</td><td><code>off</code>: heater off on park; <code>keep</code>: leave the target to the slicer</td></tr>
+<tr><td><code>print_temp_min</code></td><td>150.0</td><td>°C; targets at or below count as idling, never as a print temperature to come back to</td></tr>
+<tr><td><code>park_retract</code></td><td>1.5</td><td>mm extra retract on park, on top of the slicer's own; 0 disables</td></tr>
+<tr><td><code>park_retract_speed</code></td><td>2400</td><td>mm/min</td></tr>
+<tr><td><code>pickup_prime_extra</code></td><td>0.4</td><td>mm extruded on pickup on top of giving back <code>park_retract</code></td></tr>
+<tr><td><code>prime_speed</code></td><td>300</td><td>mm/min</td></tr>
+<tr><td><code>tool_activate_gcode</code> / <code>tool_deactivate_gcode</code></td><td>— (empty)</td><td>shared hooks for every tool (purge, wipe, LED); a tool's own hook replaces them</td></tr>
+</tbody>
+</table>
+</div>
+<p>The removed options <code>standby_delta</code> / <code>standby_min</code> are refused with a
+pointer to <code>park_heater</code>.</p>
+
+<h3 id="tool-change">Tool-change sequence (<code>_change_to</code>)</h3>
+<pre><code>0   _ensure_sense_active        reconcile every dock LED (sense pull, supply, status)
+1   deactivate hook             leaving tool; skipped for a tool picked up cold
+    park retract + heater       _park_temperature_and_retract
+2   VORTAC_GANTRY_FLAT          dock frame: bed mesh suspended, gcode offset parked + zeroed
+2b  take the offset over        live adjustment = parked offset − leaving tool's offsets
+3   _park_at_dock(current)      dock: detection map → fetch origin → home_dock
+4   _fetch_from_dock(target)    starts with a verified disengage
+4b  _retreat_from_dock          drop retreat_drop out of the dock plane
+5   VORTAC_GANTRY_TILT          print frame: bed mesh back
+6   ACTIVATE_EXTRUDER           automatic, from extruder_name
+    SET_GCODE_OFFSET           target's offsets + live adjustment; mesh lookup follows
+7   heat, wait, prime           _pickup_temperature_and_prime
+    activate hook               target tool</code></pre>
+<p>Without <code>[vortac_qgl_state]</code> (or with <code>manage_coordinate_system: False</code>)
+the manager zeroes the offset and suspends the mesh itself in step 2b and restores the mesh
+after step 5. During an offset calibration (<code>cold_pickup</code>) step 7 is skipped.</p>
+
+<p>The change refuses <em>before</em> moving when:</p>
+<ul>
+  <li>no dock is known for the leaving or the arriving tool
+      (<a href="troubleshooting.html#no-dock-known">no dock known</a>);</li>
+  <li>the dock map says another tool sits in the park dock or the fetch dock;</li>
+  <li>the "held" tool still reads <code>dock_sense</code> LOW (it never left its dock — usually
+      a manual <code>VORTAC_SET_CURRENT_TOOL</code>);</li>
+  <li>any tool still reads <code>grab_sense</code> LOW before a fetch.</li>
+</ul>
+
+<p><strong><code>T&lt;n&gt;</code> for the tool already held</strong> moves nothing. It makes
+the active extruder follow, leaves a dock frame left behind by an abort, restores a stranded
+mesh, re-applies the offsets if a previous change aborted before setting them, and completes a
+<a href="#tool-temperature">cold pickup</a>.</p>
 
 <div class="callout">
   <span class="callout-title">Dock motion is offset-free</span>
-  <p>Dock positions are taught in kinematic coordinates
-  (<code>toolhead.get_position()</code>), but the dock routines run as <code>G1</code> moves —
-  which the G-code offset would shift. The manager therefore zeroes the offset before any dock
-  motion: neither saved per-tool offsets, hand-set <code>SET_GCODE_OFFSET</code> values nor live
-  Z babystepping ever move the docks. The <strong>bed mesh</strong> is suspended for the same
-  reason — it is a move transform on every <code>G1</code> that would shift the dock Z by the
-  edge-clamped mesh value at the dock XY (and a mesh probed bed-tilted is invalid frame-flat
-  anyway); it is restored right after <code>VORTAC_GANTRY_TILT</code>, jump-free. The <em>live adjustment</em> — whatever the offset carried
-  beyond the leaving tool's configured values (i.e. babystepping) — is captured and re-applied
-  on top of the target tool's offsets after the change, so a first-layer tweak survives a
-  multi-tool print. If a change aborts mid-motion the offsets stay zeroed &mdash; with Z0 at the
-  probe trigger that leaves a held nozzle its whole Z offset <em>below</em> Z0, so re-issue
-  <code>T&lt;n&gt;</code> for the held tool before going near the bed. The manager tracks whether the held tool's offsets are actually active
-  (<code>offsets_applied</code>): after an abort the next change treats the whole remaining
-  offset as live adjustment instead of mis-subtracting config values, re-issuing
-  <code>T&lt;n&gt;</code> for the already-held tool re-applies its offsets (and completes the
-  pickup of a tool the offset calibration left on the carriage cold), and
-  <code>VORTAC_SET_CURRENT_TOOL</code> / <code>VORTAC_DETECT</code> reset the flag when they
-  (re)declare the held tool.</p>
+  <p>Dock positions are taught in kinematic coordinates (<code>toolhead.get_position()</code>),
+  but the dock routines run as <code>G1</code> moves, which the G-code offset and the bed mesh
+  both shift. So dock motion runs with the offset zeroed and the mesh suspended: neither saved
+  tool offsets, hand-set <code>SET_GCODE_OFFSET</code> values nor babystepping move the docks.
+  (A mesh probed bed-tilted is invalid frame-flat anyway.)</p>
+  <p>The <em>live adjustment</em> — whatever the offset carried beyond the leaving tool's
+  configured values, i.e. babystepping — is re-applied on top of the arriving tool's offsets,
+  so a first-layer tweak survives a multi-tool print. It is held on the manager
+  (<code>pending_offset_adjust</code>), so a change that aborts in between still re-applies it on
+  the next attempt. <code>offsets_applied</code> tracks whether the held tool's offsets are
+  really active; <code>VORTAC_SET_CURRENT_TOOL</code> and <code>VORTAC_DETECT</code> reset it
+  when they (re)declare the held tool.</p>
+  <p>If a change aborts mid-motion the offsets stay zeroed. With Z0 at the probe trigger that
+  leaves a held nozzle its whole Z offset <em>below</em> Z0 — re-issue
+  <code>T&lt;n&gt;</code> for the held tool before going near the bed.</p>
 </div>
 
+<h3 id="tool-temperature">Temperature and retract</h3>
+<p>The manager handles this itself, not via macros: it is the same on every machine and a print
+depends on it. Slicer setup: <a href="first-print.html#orca-temps">First Print → Temperatures</a>.</p>
+<ul>
+  <li><strong>Park</strong> (after the deactivate hook, so a wipe still meets a hot, primed
+      nozzle): if the nozzle can extrude, retract <code>park_retract</code>. A target above
+      <code>print_temp_min</code> is remembered as the tool's print temperature. With
+      <code>park_heater: off</code> the heater is switched off.</li>
+  <li><strong>Pickup</strong> (before the activate hook): a live target above
+      <code>print_temp_min</code> wins — a slicer preheat or a UI change made while the tool was
+      parked. Otherwise the remembered print temperature is used. The manager sets it and
+      <strong>waits</strong> (M109 semantics), then gives back <code>park_retract</code> +
+      <code>pickup_prime_extra</code> — only if a retract was actually taken.</li>
+  <li><strong>No temperature known:</strong> during a print the change fails with the reason
+      (seed it from <code>PRINT_START</code> with <code>VORTAC_SET_TOOL_TEMP TOOL= TEMP=</code>);
+      outside a print the tool is simply picked up cold.</li>
+  <li><strong>Cold tool:</strong> from the fetch until its pickup is complete the held tool is
+      marked <code>cold_tool</code> — always after a cold pickup for the offset calibration, also
+      after a change that failed before its last steps. <code>T&lt;n&gt;</code> on it completes
+      the pickup without motion (heat and wait, give back the retract, activate hook); if that
+      fails the mark stays and <code>T&lt;n&gt;</code> retries. Parking a marked tool skips its
+      deactivate hook — it was never activated.</li>
+</ul>
+<p><code>VORTAC_STATUS</code> shows every tool's print temperature and pending retract
+(<em>Tool temps</em>) and which hooks are live (<em>Change hooks</em>).</p>
+
 <h3 id="probe-guard">Probe guard</h3>
-<p>At <code>klippy:connect</code> the manager wraps the <code>[probe]</code> object's entry
-points (<code>start_probe_session</code> / <code>run_probe</code>), so <strong>every</strong>
+<p>At <code>klippy:connect</code> the manager wraps the <code>[probe]</code> object's entry points
+(<code>start_probe_session</code> / <code>run_probe</code>). So <strong>every</strong>
 probe-based operation — <code>QUAD_GANTRY_LEVEL</code>, <code>BED_MESH_CALIBRATE</code>,
-<code>PROBE</code>, <code>PROBE_ACCURACY</code>, <code>PROBE_CALIBRATE</code>, … — refuses while
-a tool is held (logical <code>current_tool</code> OR any tool's <code>grab_sense</code> reading
-grabbed). Reason: the probe touch point sits above the nozzle tip when a tool is grabbed, so the
-nozzle would hit the bed before the probe triggers. Park the tool
-(<code>VORTAC_UNLOAD</code>) before probing.</p>
+<code>PROBE</code>, <code>PROBE_ACCURACY</code>, … — refuses while a tool is held (logical
+<code>current_tool</code>, or any tool's <code>grab_sense</code> reading grabbed). The probe touch
+point sits above the nozzle tip when a tool is grabbed, so the nozzle would hit the bed before
+the probe triggers. Park the tool (<code>VORTAC_UNLOAD</code>) before probing.</p>
 
 <h3 id="probe-z-check">Offset model and probe z_offset check</h3>
-<p>Every tool's <code>nozzle_offset_x/y/z</code> is its nozzle position relative to the probe;
+<p>Every tool's <code>nozzle_offset_x/y/z</code> is its nozzle position relative to the probe.
 <code>[probe] x/y_offset</code> is the probe relative to the kinematic reference point the
-endstops position (a machine constant). The tool reads the probe offset from the config and
-derives its gcode offset as <code>nozzle_offset &minus; [probe] offset</code> (XY), shown in the
-status as <code>gcode_offset_x/y</code> (see <a href="print-calibration.html#z-reference">Print
-Calibration → Reference point, probe and tools</a>). Z is relative to the probe trigger: a probe
-<code>z_offset</code> would count the nozzle-to-probe height twice, so at
-<code>klippy:connect</code> the manager raises a config error unless it is 0.
-<code>PROBE_CALIBRATE</code>, which would write a probe <code>z_offset</code>, is disabled
-with a pointer to <a href="#vortac-offset-cal"><code>VORTAC_OFFSET_CAL</code></a>.
-<code>Z_OFFSET_APPLY_PROBE</code> and <code>Z_OFFSET_APPLY_ENDSTOP</code> &mdash; what the
-"save Z offset" buttons of Mainsail and KlipperScreen send &mdash; are redirected to
-<code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>: the babystep goes into K instead of the probe
-<code>z_offset</code> or <code>position_endstop</code> (the latter would be cancelled by the
-next absolute mesh anyway, and conflicts with an included value on <code>SAVE_CONFIG</code>).
-Without a <code>[vortac_offset_cal]</code> section they refuse.</p>
-
-<h3 id="mesh-lookup">Mesh lookup under the nozzle</h3>
-<p>The bed mesh is indexed by bed position (where the probe touched) and looked up at the
-toolhead position, but the held tool's nozzle sits at toolhead minus G-code offset. The mesh
-lookup offset (what <code>BED_MESH_OFFSET X= Y=</code> sets) therefore has to equal the negated XY G-code offset at all times. The manager sets it on every mesh that
-gets installed &mdash; calibrated, loaded, or handed back after dock motion (it hooks
-<code>bed_mesh.set_mesh</code>; a new mesh starts at 0) &mdash; and after every
-<code>SET_GCODE_OFFSET</code> and <code>RESTORE_GCODE_STATE</code>, the only ways the tool change,
-the dock frame and hand-set offsets change the offset. <code>VORTAC_STATUS</code> shows the live
-value as <em>Mesh lookup</em>.</p>
-
-<h3 id="offset-guard">Offset guard</h3>
-<p>Relative to the probe trigger the held tool's Z offset is several millimetres, so losing it is a bed
-crash rather than a slightly squashed first layer. Two rules follow:</p>
-<ul>
-  <li>As soon as a held tool is established &mdash; detected at startup or by
-      <code>VORTAC_DETECT</code>, or declared with <code>VORTAC_SET_CURRENT_TOOL</code> &mdash; its
-      offsets are applied (not in the dock frame; the next <code>T&lt;n&gt;</code> does it
-      there).</li>
-  <li>A <code>SET_GCODE_OFFSET</code> or <code>RESTORE_GCODE_STATE</code> that would drop the Z
-      offset more than 1&nbsp;mm below the held tool's own is refused before it runs (2.5&nbsp;mm
-      for a measured tool while an offset sensor's K is still untuned, so the first babystep can come down from the
-      deliberately high start). The dock
-      frame zeroes the offset on purpose and is exempt.</li>
-  <li>When the held tool is forgotten without a tool change (<code>VORTAC_DETECT</code> finds
-      the carriage empty, or <code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code>), its own offsets are
-      taken out of the live offset and only the babystep stays &mdash; otherwise the next pickup
-      would carry the old tool's several-mm offset along as a "babystep".</li>
-</ul>
-<p>A tool change that aborts mid-motion still leaves the offsets zeroed for manual recovery;
-re-issue <code>T&lt;n&gt;</code> for the held tool before going near the bed.</p>
-
-<h3 id="dock-motion-options">Dock motion options</h3>
-<p>All of the dock routine's geometry, feedrates and check parameters are
-options of <code>[vortac_manager]</code>. The values below are the built-in
-defaults — they apply unless the config overrides them. Feedrates are mm/min
-(they go straight into the <code>G1 F</code> word).</p>
+endstops position — a machine constant. The tool derives its G-code offset as
+<code>nozzle_offset − [probe] offset</code> (XY), shown in its status as
+<code>gcode_offset_x/y</code> (background:
+<a href="print-calibration.html#z-reference">Print Calibration → Reference point, probe and
+tools</a>).</p>
+<p>Z is relative to the probe trigger, so a probe <code>z_offset</code> would count the
+nozzle-to-probe height twice: the manager raises a config error unless it is 0. The commands
+that would write one are taken over:</p>
 <div class="table-wrap">
 <table>
-<thead><tr><th>Option</th><th>Default</th><th>Range</th><th>Meaning</th></tr></thead>
+<thead><tr><th>Command</th><th>Now</th></tr></thead>
 <tbody>
-<tr><td><code>dock_y_safe</code></td><td>50.0</td><td>1 … 200</td><td>safe Y line in front of the docks</td></tr>
-<tr><td><code>dock_z_clearance</code></td><td>5.0</td><td>0.5 … 50</td><td>lift above the saved (hooked/engage) Z</td></tr>
-<tr><td><code>dock_approach_hop</code></td><td>5.0</td><td>0 … 50</td><td>relative Z hop before the Y/X travel when below the approach height</td></tr>
-<tr><td><code>dock_approach_feedrate</code></td><td>2000</td><td>60 … 30000</td><td>approach feedrate</td></tr>
-<tr><td><code>dock_slide_feedrate</code></td><td>400</td><td>10 … 6000</td><td>Y slide in/out feedrate — Y only</td></tr>
-<tr><td><code>dock_lift_feedrate</code></td><td>40</td><td>5 … 1200</td><td>checked Z lift/drop feedrate</td></tr>
-<tr><td><code>dock_backout_feedrate</code></td><td>40</td><td>5 … 1200</td><td>checked Y backout feedrate</td></tr>
-<tr><td><code>dock_check_zstep</code></td><td>1.0</td><td>&gt;0 … 10</td><td>Z per checked step (hook and unhook)</td></tr>
-<tr><td><code>dock_check_ystep</code></td><td>2.0</td><td>&gt;0 … 20</td><td>Y per checked backout step — must exceed the landing pad</td></tr>
-<tr><td><code>dock_check_steps</code></td><td>1</td><td>1 … 10</td><td>number of checked backout steps</td></tr>
-<tr><td><code>dock_retries</code></td><td>3</td><td>1 … 10</td><td>re-seat + retry attempts before aborting</td></tr>
-<tr><td><code>dock_contact_settle</code></td><td>1.0</td><td>0 … 10</td><td>s to wait for <code>dock_sense</code> after the seat press</td></tr>
-<tr><td><code>sense_settle</code></td><td><code>dock_strobe_time</code> (0.10)</td><td>0.01 … 2</td><td>s pause after each checked step before the sense pins are read</td></tr>
-<tr><td><code>retreat_drop</code></td><td>150</td><td>0 … —</td><td>mm to drop from the clearance height after a dock operation; 0 disables</td></tr>
+<tr><td><code>PROBE_CALIBRATE</code></td><td>refused, with a pointer to <a href="#vortac-offset-cal"><code>VORTAC_OFFSET_CAL</code></a></td></tr>
+<tr><td><code>Z_OFFSET_APPLY_PROBE</code>, <code>Z_OFFSET_APPLY_ENDSTOP</code></td><td>run <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> — the babystep goes into K, not into the probe <code>z_offset</code> or <code>position_endstop</code>. These are what the "save Z offset" buttons of Mainsail and KlipperScreen send. Refused without a <code>[vortac_offset_cal]</code> section.</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>dock_check_ystep × dock_check_steps</code> must stay within
-<code>dock_y_safe</code>, otherwise the checked backout would overshoot the
-safe line — that combination is rejected at startup.</p>
-<p>Behaviour that is the same for every tool — retract on park, park heater,
-wait-and-prime on pickup — belongs in <code>[vortac_manager]</code>'s own
-<code>tool_activate_gcode</code> / <code>tool_deactivate_gcode</code>, which run for every tool
-and default to <strong>empty</strong> — they are extension points for a purge bucket, a nozzle
-wipe or an LED. The retract, the park heater and the wait for the arriving tool are the
-module's own doing (<code>_park_temperature_and_retract</code> /
-<code>_pickup_temperature_and_prime</code>), tuned with typed options
-(<code>park_heater</code>, <code>park_retract</code>, …) rather than gcode, because they are
-identical on every machine and a print depends on them. A <code>[vortac_tool]</code> section overrides them only where it genuinely
-deviates. <code>VORTAC_STATUS</code> reports which of the two is in effect. Saved dock positions are
-the hooked/engage position; load uses saved Z then lifts to
-Z&nbsp;+&nbsp;<code>dock_z_clearance</code>, and unload approaches at
-Z&nbsp;+&nbsp;<code>dock_z_clearance</code> before dropping to saved Z.</p>
+
+<h3 id="mesh-lookup">Mesh lookup under the nozzle</h3>
+<p>The bed mesh is indexed by bed position (where the probe touched) but looked up at the
+toolhead position, while the held tool's nozzle sits at toolhead minus G-code offset. So the
+mesh lookup offset (what <code>BED_MESH_OFFSET X= Y=</code> sets) must always equal the negated
+XY G-code offset. The manager sets it:</p>
+<ul>
+  <li>on every mesh that gets installed — calibrated, loaded, or handed back after dock motion
+      (it hooks <code>bed_mesh.set_mesh</code>; a new mesh starts at 0);</li>
+  <li>after every <code>SET_GCODE_OFFSET</code> and <code>RESTORE_GCODE_STATE</code> — the only
+      ways the tool change, the dock frame and hand-set offsets change the offset.</li>
+</ul>
+<p><code>VORTAC_STATUS</code> shows the live value as <em>Mesh lookup</em>.</p>
+
+<h3 id="offset-guard">Offset guard</h3>
+<p>Relative to the probe trigger the held tool's Z offset is several millimetres, so losing it
+is a bed crash, not a slightly squashed first layer. Three rules follow:</p>
+<ul>
+  <li><strong>A held tool always sits on its offsets.</strong> As soon as one is established —
+      detected at startup or by <code>VORTAC_DETECT</code>, declared with
+      <code>VORTAC_SET_CURRENT_TOOL</code>, or back in the print frame after
+      <code>VORTAC_GANTRY_TILT</code> — its offsets are applied. Not in the dock frame; the next
+      <code>T&lt;n&gt;</code> or TILT does it there.</li>
+  <li><strong>No big drops.</strong> A <code>SET_GCODE_OFFSET</code> (<code>Z</code> or
+      <code>Z_ADJUST</code>) or <code>RESTORE_GCODE_STATE</code> that would put the Z offset more
+      than 1&nbsp;mm below the held tool's own is refused before it runs. For a measured tool
+      while an offset sensor's K is still untuned the margin is 2.5&nbsp;mm, so the first
+      babystep can come down from the deliberately high start. The dock frame is exempt (it
+      zeroes the offset on purpose).</li>
+  <li><strong>Forgetting keeps only the babystep.</strong> When the held tool is forgotten
+      without a tool change (<code>VORTAC_DETECT</code> finds the carriage empty, or
+      <code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code>), its own offsets are taken out of the live
+      offset. Otherwise the next pickup would carry the old tool's several-mm offset along as a
+      "babystep".</li>
+</ul>
+
+<h3 id="dock-motion-options">Dock motion options</h3>
+<p>All geometry, feedrates and check parameters of the dock routine are options of
+<code>[vortac_manager]</code>; the values below are the built-in defaults. Saved dock positions
+are the hooked/engage position and every distance here is relative to it. Feedrates are mm/min
+(they go straight into the <code>G1 F</code> word). Allowed range in brackets.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>dock_y_safe</code></td><td>50.0</td><td>mm, safe Y line in front of the docks (1–200)</td></tr>
+<tr><td><code>dock_z_clearance</code></td><td>5.0</td><td>mm lift above the saved hooked Z (0.5–50)</td></tr>
+<tr><td><code>dock_approach_hop</code></td><td>5.0</td><td>mm relative Z hop before the Y/X travel when below the approach height (0–50)</td></tr>
+<tr><td><code>dock_approach_feedrate</code></td><td>2000</td><td>approach travel, also the retreat drop (60–30000)</td></tr>
+<tr><td><code>dock_slide_feedrate</code></td><td>400</td><td>free Y slide in/out (10–6000)</td></tr>
+<tr><td><code>dock_lift_feedrate</code></td><td>40</td><td>checked Z lift/drop and seat press (5–1200)</td></tr>
+<tr><td><code>dock_backout_feedrate</code></td><td>40</td><td>checked Y backout steps (5–1200)</td></tr>
+<tr><td><code>dock_check_zstep</code></td><td>1.0</td><td>mm per checked Z step, hook and unhook (&gt; 0–10)</td></tr>
+<tr><td><code>dock_check_ystep</code></td><td>2.0</td><td>mm per checked backout step — must exceed the landing pad (&gt; 0–20)</td></tr>
+<tr><td><code>dock_check_steps</code></td><td>1</td><td>number of checked backout steps (1–10)</td></tr>
+<tr><td><code>dock_retries</code></td><td>3</td><td>re-seat + retry attempts before aborting (1–10)</td></tr>
+<tr><td><code>dock_contact_settle</code></td><td>1.0</td><td>s to wait for <code>dock_sense</code> after the hook-in / seat press (0–10)</td></tr>
+<tr><td><code>sense_settle</code></td><td><code>dock_strobe_time</code></td><td>s pause after each checked step before the sense pins are read (0.01–2)</td></tr>
+<tr><td><code>retreat_drop</code></td><td>150.0</td><td>mm to drop from the clearance height after a dock operation (≥ 0); 0 disables</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>dock_check_ystep × dock_check_steps</code> must stay within <code>dock_y_safe</code>,
+otherwise the checked backout would overshoot the safe line — that combination is rejected at
+startup. Load uses the saved Z, then lifts to Z&nbsp;+&nbsp;<code>dock_z_clearance</code>;
+unload approaches at Z&nbsp;+&nbsp;<code>dock_z_clearance</code> before dropping to the saved
+Z. User-facing tuning: <a href="configuration.html#dock-motion">Configuration → Dock
+motion</a>.</p>
 
 <h3 id="dock-approach">Sequential (axis-by-axis) dock approach</h3>
-<p>The move to the dock front is never a single combined <code>G1 X Y Z</code>. A
-combined move takes the shortest diagonal, and that diagonal cuts through the
-dock row: with a tool on the grabber it can clip a neighbouring tool, and it
-arrives at the target dock at an angle instead of head-on. Every approach
-(<code>_approach_dock()</code>) is therefore split into axis-aligned moves, always
-in the same order:</p>
+<p>The move to the dock front is never one combined <code>G1 X Y Z</code>. That would take the
+shortest diagonal, which cuts through the dock row: with a tool on the grabber it can clip a
+neighbouring tool, and it arrives at an angle instead of head-on. <code>_approach_dock()</code>
+therefore uses axis-aligned moves, always in this order:</p>
 <ol>
-  <li><strong>Y</strong> out to the safe line (<code>y + dock_y_safe</code>) — the
-      slide-out direction, the one move that can always be made, whether the carriage
-      stands in a dock or out in the printer.</li>
+  <li><strong>Y</strong> out to the safe line (<code>y + dock_y_safe</code>) — the slide-out
+      direction, the one move that can always be made, in a dock or out in the printer.</li>
   <li><strong>X</strong> across at the safe line, clear of every dock.</li>
   <li><strong>Z</strong> last, with X/Y already on the dock.</li>
 </ol>
-<p>Ahead of those three, a relative <code>dock_approach_hop</code> lift runs
-if the carriage sits below the approach height, so a held tool does not scrape over the
-tool plate or catch on the print during the Y/X travel. It is deliberately a small hop and
-not a lift all the way to the approach height — that would be the Z-before-Y order this
-avoids.</p>
-<p>The approach ends with a <code>wait_moves()</code> so the queued corner blending cannot
-start the Y slide-in while the approach is still running — and so the dock supply switching
-in <code>handover</code> mode still happens with the carriage standing still.</p>
+<p>Before those three, a relative <code>dock_approach_hop</code> lift runs if the carriage sits
+below the approach height, so a held tool does not scrape over the tool plate or catch on the
+print. It is deliberately a small hop, not a lift to the approach height — that would be the
+Z-before-Y order this avoids.</p>
+<p>The approach ends with <code>wait_moves()</code>, so corner blending cannot start the Y
+slide-in early, and dock supply switching happens with the carriage standing still.</p>
 
 <h3 id="dock-retreat">Leaving the dock area (retreat)</h3>
-<p>Every dock routine <em>ends</em> on the safe line at
-<code>(dock_x, dock_y + dock_y_safe)</code>, at the clearance height. The next move belongs to
-whoever called the tool change — a slicer travel, a prime line, a macro — and as a single
-<code>G1</code> it takes the diagonal, which at dock height runs straight along (or through)
-the other tools.</p>
-<p><code>_retreat_from_dock()</code> closes the sequence as step 4b of the tool change, and it
-is the <strong>exact mirror of <code>_approach_dock()</code></strong>. The approach raises Z
-<em>last</em>, once X and Y already sit on the dock; the retreat lowers it straight back down by
-<code>retreat_drop</code>. Standing on the safe line the column below the carriage is clear by
-construction — that is what <code>dock_y_safe</code> buys — which makes the drop the move that
-can always be made here, the way Y-out always can on the way in.</p>
+<p>Every dock routine ends on the safe line, <code>(dock_x, dock_y + dock_y_safe)</code>, at the
+clearance height. The next move belongs to whoever called the tool change, and as a single
+<code>G1</code> it would take the diagonal — at dock height straight along or through the other
+tools.</p>
+<p><code>_retreat_from_dock()</code> (step 4b) is the mirror of the approach: the approach raises
+Z <em>last</em>, the retreat lowers it straight back down by <code>retreat_drop</code>. On the
+safe line the column below the carriage is clear by construction — that is what
+<code>dock_y_safe</code> buys.</p>
 <div class="callout tip">
   <span class="callout-title">One move, and the carriage is free</span>
-  <p>The docks sit at the top of the Z travel. Drop below them and the dock row is simply not
-  in the plane of motion any more, so whatever diagonal the next <code>G1</code> takes cannot
-  touch anything. That is why there is no X/Y retreat to configure: the dock routine already
-  ends <code>dock_y_safe</code> clear of every tool, and dropping out of the dock plane
-  releases the carriage to go anywhere.</p>
+  <p>The docks sit at the top of the Z travel. Below them the dock row is no longer in the plane
+  of motion, so whatever diagonal the next <code>G1</code> takes cannot touch anything. That is
+  why there is no X/Y retreat to configure.</p>
 </div>
-<p><strong>The drop is relative, not an absolute height.</strong> At retreat time the carriage
-stands on the dock clearance height by construction, so the move is measured from there — nothing
-has to be invented or kept in sync with the dock positions, and moving the docks moves the retreat
-with them. It defaults to 150&nbsp;mm and is clamped to the Z axis minimum, so an oversized value
-lands on the endstop instead of aborting the tool change with an out-of-range move;
-<code>retreat_drop: 0</code> disables the retreat entirely. Pick a value deep enough to clear the
-docks and shallow enough to stay above the tallest print you run.</p>
-<p>The drop uses <code>dock_approach_feedrate</code>, the same feedrate the approach raised Z
-with, so both halves of the trip are symmetric in speed as well as in order. It runs while the
-G-code offsets are still zeroed and the bed mesh still suspended, so it is a pure kinematic move
-in the same frame the dock positions were taught in — and it runs on a plain unload (no target
-tool) too, so <code>VORTAC_UNLOAD</code> leaves the carriage clear as well.</p>
+<ul>
+  <li><strong>Relative, not absolute:</strong> measured from the clearance height, so nothing
+      has to be kept in sync with the dock positions.</li>
+  <li><strong>Clamped</strong> to the Z axis minimum: an oversized value lands on the endstop
+      instead of aborting the change with an out-of-range move. Pick a value deep enough to clear
+      the docks and shallow enough to stay above the tallest print you run.</li>
+  <li><strong>Same frame and speed as the approach:</strong> it uses
+      <code>dock_approach_feedrate</code> and runs while the offsets are still zeroed and the mesh
+      suspended. It also runs on a plain unload, so <code>VORTAC_UNLOAD</code> leaves the carriage
+      clear too.</li>
+</ul>
 
 <h3 id="hook-verification">Checked hook / unhook (sense-verified Z phases)</h3>
 <p>Both Z phases at the dock are stepwise and sense-verified with the same
-<code>dock_check_zstep</code>/<code>dock_lift_feedrate</code>; the checked Y backout steps use
+<code>dock_check_zstep</code>/<code>dock_lift_feedrate</code>. The checked Y backout steps use
 <code>dock_check_ystep</code>/<code>dock_backout_feedrate</code>, the free Y slides
-<code>dock_slide_feedrate</code>. Every step drains the motion queue
-(<code>wait_moves()</code>), pauses <code>sense_settle</code> seconds so the tool mcu's button
-callbacks land, and logs
-a checkpoint to <code>klippy.log</code> (<code>vortac unhook …</code>).</p>
-<ul>
-  <li><strong>Disengage before every dock entry:</strong> a fetch drives the key to
-      <code>disengage_pos</code> <em>before</em> the approach starts. A successful park leaves the
-      key out, but nothing else does — an aborted tool change, a manual
-      <code>VORTAC_ENGAGE</code>/<code>VORTAC_MOVE</code>, a calibration run or a klippy restart
-      all leave the grabber wherever it stood, and an engaged or half-turned key rams the tool on
-      the Y slide-in. Arrival is guaranteed by the grabber itself: <code>engage()</code> and
-      <code>disengage()</code> raise when the closed loop does not land within
-      <code>move_tol</code> (<a href="#vortac-grabber">vortac_grabber</a>), so a stalled stepper or a bad
-      angle reading aborts the change before any XY motion instead of travelling into the dock.
-      It can never drop a tool: the fetch path already refuses while any tool reads grabbed, and
-      the disengage re-checks that.</li>
-  <li><strong>Fetch (unhook):</strong> engage, then checked lift — <code>dock_sense</code> must
-      STAY LOW (going HIGH mid-lift = tilt/bind → lower back, re-seat, retry) — then checked Y
-      backout where <code>dock_sense</code> going HIGH is the clean release. <code>grab_sense</code>
-      HIGH at any checkpoint freezes motion (tool lost). The dock supply is <em>not</em> touched
-      during either phase &mdash; in <code>handover</code> mode it is cut afterwards, at the safe
-      line, so the release check runs against an untouched dock
-      (<a href="#dock-power">Dock power</a>). The backward step must be longer than the Y extent
-      of the dock's landing pad (<code>dock_check_ystep</code>), or the pogo pin still sits on the
-      pad after the step and a clean release reads as <em>still hooked</em>.</li>
-  <li><strong>Park (hook-in):</strong> slide in lifted — this is where the pogos mate, so
-      <code>dock_sense</code> is checked here with the dock still dead and the supply is switched
-      on before anything moves again — then the checked drop from
-      Z&nbsp;+&nbsp;<code>dock_z_clearance</code> to the hooked Z, where <code>dock_sense</code>
-      must be LOW <em>before</em> the grabber disengages; no contact
-      → lift back up and retry (<code>dock_retries</code>), final failure de-energizes the
-      dock and backs out with the tool still held. With <code>dock_seat_press</code> set, a slow
-      overtravel below the hooked Z presses the hooks into their seat after the drop — sense
-      checks are deliberately not fatal during the press (the hook unloads the grabber for a
-      moment while the tool cannot go anywhere), and dock contact is re-verified afterwards,
-      before the grabber lets go. After disengage + backout, the tool must still
-      read docked and no longer grabbed. Tools without sense pins hook in blind (slow drop, no
-      verification, supply switched on unverified).</li>
-</ul>
+<code>dock_slide_feedrate</code>. After every step the motion queue is drained
+(<code>wait_moves()</code>), the manager pauses <code>sense_settle</code> seconds so the tool
+MCU's button reports land, and logs a checkpoint to <code>klippy.log</code>
+(<code>vortac unhook …</code>).</p>
+
+<h4 id="hook-disengage">Disengage before every dock entry</h4>
+<p>A fetch drives the key to <code>disengage_pos</code> <em>before</em> the approach starts. A
+successful park leaves the key out, but nothing else does: an aborted change, a manual
+<code>VORTAC_ENGAGE</code>/<code>VORTAC_MOVE</code>, a calibration or a restart leave it
+wherever it stood, and an engaged key rams the tool on the slide-in. Arrival is checked by the
+grabber itself (<a href="#grabber-api"><code>disengage()</code> raises</a>). This can never drop
+a tool: the fetch refuses while any tool reads grabbed, and the disengage re-checks that.</p>
+
+<h4 id="hook-fetch">Fetch (unhook)</h4>
+<ol>
+  <li>Approach at the saved Z, slide in, <code>engage()</code> (raises if the key does not
+      arrive — stop, do not jog X/Y from there).</li>
+  <li>Checked lift: <code>dock_sense</code> must <strong>stay LOW</strong> (the spring-loaded
+      dock board rides along). HIGH mid-lift means tilt/bind → lower back, re-seat, retry.</li>
+  <li>Checked Y backout: <code>dock_sense</code> going HIGH is the clean release; still LOW
+      means the hooks did not let go → forward, back down, retry. The step must be longer than
+      the Y extent of the landing pad (<code>dock_check_ystep</code>), or the pogo still sits on
+      the pad and a clean release reads as "still hooked".</li>
+  <li>Slide out to the safe line; <code>grab_sense</code> must still read grabbed.</li>
+</ol>
+<p><code>grab_sense</code> HIGH at any checkpoint freezes motion (tool lost). After
+<code>dock_retries</code> failed attempts the fetch reverses — dock re-energized, key
+disengaged, back out empty — and raises; if even the disengage fails it stops at the dock
+without backing out. The dock supply is not touched during the unhook; in <code>handover</code>
+mode it is cut afterwards at the safe line (<a href="#dock-power">Dock power</a>).</p>
+
+<h4 id="hook-park">Park (hook-in)</h4>
+<ol>
+  <li>Approach lifted (Z&nbsp;+&nbsp;<code>dock_z_clearance</code>); the dock supply is switched
+      on now, with the pogos still apart.</li>
+  <li>Slide in — this is where the pogos mate.</li>
+  <li>Checked drop to the hooked Z: <code>grab_sense</code> must stay LOW, and
+      <code>dock_sense</code> must read LOW at the bottom. No contact → lift back up and retry;
+      after <code>dock_retries</code> the dock is de-energized and the carriage backs out with
+      the tool still held.</li>
+  <li>Optional seat press (<code>dock_seat_press</code>): a slow overtravel below the hooked Z.
+      Sense checks are deliberately not fatal during the press; dock contact is re-checked
+      afterwards (up to <code>dock_contact_settle</code>) before the grabber lets go.</li>
+  <li><code>disengage()</code>, slide out. The tool must still read docked and no longer
+      grabbed.</li>
+</ol>
+<p>Tools without sense readings hook in and out blind: slow Z move, no verification, supply
+switched on unverified, and the fetch dock stays powered afterwards.</p>
 
 <h3 id="detection">Dock detection (strobe-by-subtraction)</h3>
-<p>Every tool has two GPIO sense pins: <code>dock_sense_pin</code> (dock Tool_id after opto
-logic) and <code>grab_sense_pin</code> (default HIGH; pulled LOW by the grabber on the held
-tool).</p>
-<p>Each dock's ARGB LED channels have fixed roles: <strong>green</strong> actively pulls the
-<code>dock_sense</code> pad low, <strong>red</strong> gates the parked tool board's supply
-(<a href="#dock-power">Dock power</a>), and <strong>blue</strong> is a status LED whose content
-is selected by <code>argb_status_mode</code>. <code>dock_sense</code> readings are <em>only</em>
-valid while the dock's green channel is on; outside of the detection strobe, <strong>all docks
-keep the sense pull on</strong>. Every sense-dependent operation (tool change,
+<p>Every tool has two sense pins: <code>dock_sense_pin</code> (dock Tool_id after opto logic) and
+<code>grab_sense_pin</code> (default HIGH, pulled LOW by the grabber on the held tool).</p>
+<p>Each dock's LED channels have fixed roles: <strong>green</strong> actively pulls the
+<code>dock_sense</code> pad low, <strong>red</strong> gates the parked board's supply
+(<a href="#dock-power">Dock power</a>), <strong>blue</strong> is the status LED
+(<code>argb_status_mode</code>). <code>dock_sense</code> is <em>only</em> valid while the dock's
+green channel is on, so outside the detection strobe <strong>all docks keep the sense pull
+on</strong>. Every sense-dependent operation (tool change,
 <code>VORTAC_LOAD</code>/<code>VORTAC_UNLOAD</code>, calibration selection) first reconciles all
-three channels on every dock (<code>_ensure_sense_active</code> &rarr;
-<code>_apply_dock_leds</code>), so a manual <code>SET_LED</code> in between can neither silently
-disable the sense logic nor strand a tool board; the same state is asserted at
-<code>klippy:ready</code>.</p>
-<p><code>VORTAC_DETECT</code>:</p>
+three channels on every dock (<code>_ensure_sense_active</code> →
+<code>_apply_dock_leds</code>); the same happens at <code>klippy:ready</code>. A manual
+<code>SET_LED</code> in between can therefore neither disable the sense logic nor strand a tool
+board.</p>
+
+<h4 id="detection-pass">One <code>VORTAC_DETECT</code> pass</h4>
 <ol>
+  <li>Waits for queued motion to finish.</li>
   <li>Energizes <strong>every</strong> dock for the whole pass and drops any transient supply
-      override &mdash; a dead dock cannot report the tool sitting in it, so without this the
-      detection would only ever confirm the map it started from.</li>
-  <li>Turns the sense pull off on <strong>all</strong> docks.</li>
-  <li>Strobes one dock's sense pull on at a time
-      (<code>dock_strobe_time</code>, default 0.10&nbsp;s). The status LED mirrors the strobe
-      during a detection pass regardless of <code>argb_status_mode</code>, so you can watch it
-      walk down the docks.</li>
-  <li>Assigns the dock to any tool whose cached <code>dock_sense_pin</code> reads LOW.</li>
-  <li>Restores the normal operating state afterwards: sense pull on everywhere, supply back
-      under the occupancy policy, status LED per mode.</li>
+      override — a dead dock cannot report the tool sitting in it.</li>
+  <li>Turns the sense pull off on all docks. If any tool still reads <code>dock_sense</code> LOW
+      now, detection <strong>aborts</strong> (<a href="troubleshooting.html#detect-aborts">Troubleshooting</a>);
+      the previous map stays.</li>
+  <li>Reads <code>grab_sense</code> to find the grabbed tool.</li>
+  <li>Strobes one dock's sense pull on at a time (<code>dock_strobe_time</code>). Exactly one tool
+      reading LOW → that tool is in this dock; several → the dock is ambiguous. The status LED
+      mirrors the strobe regardless of mode, so you can watch it walk down the docks.</li>
+  <li>Restores the normal state: sense pull on everywhere, supply under the occupancy policy,
+      status LED per mode.</li>
 </ol>
-<p>Docks the pass could not resolve &mdash; ambiguous ones, and <em>all</em> docks when some
-tool went unaccounted for &mdash; are recorded as uncertain and never de-energized. An
-unaccounted-for tool makes every dock suspect precisely because that tool may be sitting in a
-dock that read empty <em>because</em> its board was already dark. More than one tool reading
-grabbed at once has the same effect: physically impossible, so at least one
-<code>grab_sense</code> is lying, and a lying grab can hide a parked tool from the
-<code>Missing</code> list.</p>
-<p>The grabbed tool is detected from <code>grab_sense_pin</code>. Detection <strong>aborts</strong>
-if any tool already reads dock LOW while all dock Tool_id channels are off (that would make the
-mapping ambiguous — see <a href="troubleshooting.html#detect-aborts">Troubleshooting</a>).</p>
-<p><strong>Docks are established at runtime</strong> by this detection — <code>home_dock</code>
-is only an optional manual fallback. A <em>grabbed</em> tool is assigned the first free dock that
-has calibrated positions for it (a previous choice — fetch origin or manual
-<code>home_dock</code> — is kept if it is still free and calibrated); if no free calibrated dock
-exists, a warning is printed: <code>VORTAC_UNLOAD</code>/tool change will fail until a dock is
-calibrated for it or a dock is freed. The manager also remembers the dock a tool was fetched from
-and parks it back there — the park-dock resolution chain is
-<em>detection map → fetch origin → optional <code>home_dock</code></em>. A tool change before any
-<code>VORTAC_DETECT</code>, for a tool without <code>home_dock</code>, fails with
-"no dock known … — run <code>VORTAC_DETECT</code> (or set <code>home_dock</code> on the tool)" —
-run detection before the first tool change (e.g. in <code>PRINT_START</code>).</p>
+<p><code>DEBUG=1</code> adds the raw sense states of every step to the report.</p>
+
+<h4 id="detection-results">What the result changes</h4>
+<ul>
+  <li><strong>One tool grabbed:</strong> it becomes the current tool, gets a park dock, its
+      extruder becomes active and its offsets are applied.</li>
+  <li><strong>None grabbed:</strong> the held tool is forgotten (only the babystep stays in the
+      offset). A held tool without sense readings is kept — no evidence is not proof.</li>
+  <li><strong>Several grabbed:</strong> physically impossible, so a <code>grab_sense</code> is
+      lying. The current tool is left alone and every dock stays powered.</li>
+  <li><strong>Uncertain docks:</strong> ambiguous docks, and <em>all</em> docks when a tool went
+      unaccounted for, are never de-energized — that tool may sit in a dock that read empty
+      <em>because</em> its board was already dark.</li>
+</ul>
+
+<h4 id="detection-park-dock">Which dock a tool parks in</h4>
+<p>Docks are established at runtime; <code>home_dock</code> is only a manual fallback. A
+<em>grabbed</em> tool keeps its previous choice (fetch origin or <code>home_dock</code>) if that
+dock is free and calibrated for it, otherwise it gets the first free dock with calibrated
+positions. If none exists a warning is printed and <code>VORTAC_UNLOAD</code>/tool change fail
+until a dock is calibrated or freed
+(<a href="troubleshooting.html#no-free-calibrated-dock">Troubleshooting</a>). The park-dock
+chain is <em>detection map → fetch origin → <code>home_dock</code></em>; a change before any
+detection for a tool without <code>home_dock</code> fails with "no dock known … — run
+<code>VORTAC_DETECT</code>".</p>
 
 <h3 id="dock-power">Dock power (dark power management)</h3>
 <p>The parked tool board is fed through the dock's pogo pins, gated by the dock LED's
-<strong>red</strong> channel. The channel is <strong>inverted</strong>: red HIGH cuts the
-supply, red&nbsp;<code>0.0</code> means powered.</p>
+<strong>red</strong> channel. The channel is <strong>inverted</strong>: red HIGH cuts the supply,
+red&nbsp;<code>0.0</code> means powered.</p>
 
 <div class="callout danger">
 <p><strong>That polarity is mandatory, not a preference.</strong> Klipper sends
 <code>klippy:mcu_identify</code> — where every tool board must answer on the CAN bus — strictly
 <em>before</em> <code>klippy:connect</code>, which is when <code>neopixel.py</code> first
 transmits any colour. Nothing in Klipper can energize a dock before the tool boards are needed.
-If red HIGH meant &ldquo;powered&rdquo;, a cold boot would leave every dock dark and Klipper
-could never start. Keep <code>initial_RED: 0.0</code> in the <code>[neopixel]</code> section.</p>
+If red HIGH meant "powered", a cold boot would leave every dock dark and Klipper could never
+start. Keep <code>initial_RED: 0.0</code> in the <code>[neopixel]</code> section.</p>
 </div>
 
-<p>Because <code>dock_sense_pin</code> and <code>grab_sense_pin</code> live on the <em>tool's own
-MCU</em> and Klipper has no notion of an optional MCU, a tool board that goes dark drops off the
-bus and takes klippy down. Everything below follows from that single constraint.</p>
+<p>The sense pins live on the <em>tool's own MCU</em>, and Klipper has no optional MCUs: a tool
+board that goes dark drops off the bus and takes klippy down. Everything below follows from that
+one constraint.</p>
 
-<h4>Where the contact is made and broken</h4>
-<p>The pogo contact opens and closes on the <strong>Y slide</strong> at the dock, never on Z: the
-spring-loaded dock board rides along through the whole Z travel (that is exactly why
-<code>dock_sense</code> is expected to stay LOW during the checked lift). Hardware finding from
-the first real handover runs: <em>mating</em> live is fine — the grabber side always does — but
-<em>switching</em> the dock supply ON into pogos already mated to the grabber-fed tool trips the
-dock's fuse. Switching OFF into mated, grabber-fed pogos works too, but both switching events
-now happen <strong>open-circuit at the safe line</strong>, with the pogos separated and the
-carriage standing still:</p>
+<h4 id="dock-power-contact">Where the contact is made and broken</h4>
+<p>The pogo contact opens and closes on the <strong>Y slide</strong>, never on Z — the
+spring-loaded dock board rides along through the Z travel. Mating live is fine (the grabber side
+always does), but <em>switching</em> the dock supply ON into pogos already mated to the
+grabber-fed tool trips the dock's fuse. So both switching events happen <strong>open-circuit at
+the safe line</strong>, pogos apart, carriage standing still:</p>
 <pre><code>park  : approach lifted -> power ON   (pogos still separated)
         -> slide in Y (mates live)
         -> checked Z drop -> disengage -> slide out Y
@@ -517,359 +696,477 @@ fetch : approach -> slide in Y -> engage
         -> checked Z lift -> checked Y backout  (contact opens live)
         -> slide out Y to the safe line
         -> power OFF   (pogos already separated)</code></pre>
-<p>The fetch cut used to sit between the checked lift and the Y backout, so the pogos separated
-dead. It was moved out to the safe line because it ran <em>inside</em> the window the release
-check evaluates: the backout reads a clean release from <code>dock_sense</code> going HIGH, and
-the sense pull sits on the same dock LED as the supply gate. Switching there put the
-measurement's own pull into the measurement. The contact now opens live on the way out &mdash;
-exactly as it already mated live on the way in.</p>
+<p>The fetch cut sits after the backout on purpose: the backout detects the release by
+<code>dock_sense</code> going HIGH, and the sense pull is on the same LED as the supply gate.
+Switching inside that window would put the measurement's own pull into the measurement.</p>
 <p>In both directions the board is fed from the other side while the dock side switches: the
-grabber carries it during the fetch, the dock carries it after the park. There is never a moment
-where both feeds are down. The grabber-side contact is always made and broken live — it has no
-switch, and cannot get one.</p>
+grabber carries it during the fetch, the dock after the park. Both feeds are never down at
+once.</p>
 
-<h4>Modes</h4>
+<h4 id="dock-power-modes">Modes</h4>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Mode</th><th>Behaviour</th><th>Requires</th></tr></thead>
 <tbody>
 <tr><td><code>off</code></td><td>the supply channel is never touched</td><td>—</td></tr>
-<tr><td><code>occupancy</code></td><td>docks positively known to be empty are de-energized; the park side energizes before the slide-in, the fetch side cuts once the occupancy map says the dock is empty</td><td>nothing — cannot lose an MCU</td></tr>
-<tr><td><code>handover</code></td><td>cuts the supply explicitly at the end of a fetch, once the tool is back out at the safe line and <code>grab_sense</code> confirms the grabber feeds it — a moment before the occupancy policy would do it anyway</td><td>the grabber must feed the held tool</td></tr>
+<tr><td><code>occupancy</code></td><td>docks positively known to be empty are de-energized; the park side energizes before the slide-in, the fetch side goes dark once the map says the dock is empty</td><td>nothing — cannot lose an MCU</td></tr>
+<tr><td><code>handover</code></td><td>additionally cuts the supply explicitly at the end of a fetch, at the safe line, once <code>grab_sense</code> confirms the grabber feeds the tool</td><td>the grabber must feed the held tool</td></tr>
 </tbody>
 </table>
 </div>
 
-<h4>Fail-safe rules</h4>
+<h4 id="dock-power-failsafe">Fail-safe rules</h4>
 <ul>
-  <li><strong>Only a dock positively known to be empty is de-energized.</strong> No detection
-      yet, an ambiguous dock, a tool the pass could not place — anything uncertain stays live
-      (<code>_policy_power</code>). &ldquo;Could not place&rdquo; is deliberately stricter than
-      the <code>Missing</code> line <code>VORTAC_DETECT</code> prints: a tool that delivers
-      <em>no</em> sense readings at all (sense pins absent but <code>available: True</code>) and
-      an <em>unavailable</em> tool whose <code>[mcu&nbsp;…]</code> is still included can never be
-      located, so they pin <strong>every</strong> dock on for the whole session.</li>
-  <li><strong>Every failure exit of a fetch re-energizes the dock.</strong> Lost grab, stuck
-      hooks, a failed re-seat: the tool may still be in that dock. On the
-      retries-exhausted path the supply is re-asserted <em>before</em> the grabber disengages,
-      because from that moment the dock is the board's only feed.</li>
+  <li><strong>Only a dock positively known to be empty is de-energized</strong>
+      (<code>_policy_power</code>). No detection yet, an ambiguous dock, a tool the pass could
+      not place — anything uncertain stays live. "Could not place" is stricter than the
+      <code>Missing</code> line of <code>VORTAC_DETECT</code>: a tool with no sense readings at
+      all, and an unavailable tool whose <code>[mcu …]</code> is still included, pin
+      <strong>every</strong> dock on for the whole session.</li>
+  <li><strong>Every failure exit of a fetch re-energizes the dock</strong> — the tool may still
+      be in it. On a failed park the supply is cut before backing out, because the tool leaves
+      with the grabber.</li>
   <li><strong><code>RESTART</code> and <code>FIRMWARE_RESTART</code> are wrapped</strong> to
-      energize every dock first (<code>_install_restart_guard</code>). WS2812 latch their last
-      value across a klippy restart, so a dock left dead would still be dead at the next
-      <code>mcu_identify</code>. A full power cycle clears the latch and is the unconditional
-      recovery path. The guard only exists on the gcode path — a <em>service</em> restart
-      (<code>systemctl restart klipper</code>, the standard step after a <code>git pull</code>)
-      kills the host without running any klippy code and cannot be intercepted.</li>
-  <li><strong>A watchdog re-asserts the supply channel</strong> against the policy every
-      <code>dock_power_watchdog</code> seconds (default 5): a manual <code>SET_LED</code> that
-      cuts an occupied dock's supply is reverted within one period, which closes the window in
-      which a service restart would strand that board. It touches <em>only</em> the supply
-      channel of mismatched docks — sense pull, status LED, transient handover cuts and explicit
-      <code>FORCE=1</code> overrides are left alone — and the check is a host-side memory read,
-      so a consistent chain costs no LED traffic at all.</li>
+      energize every dock first (<code>_install_restart_guard</code>), because WS2812 latch their
+      last value across a klippy restart. A full power cycle clears the latch and is the
+      unconditional recovery. A <em>service</em> restart (<code>systemctl restart
+      klipper</code>, the usual step after <code>git pull</code>) cannot be intercepted, and in a
+      shutdown state the guard cannot send <code>SET_LED</code> either.</li>
+  <li><strong>A watchdog re-asserts the supply channel</strong> every
+      <code>dock_power_watchdog</code> seconds: a manual <code>SET_LED</code> that cuts an
+      occupied dock is reverted within one period, which closes the window in which a service
+      restart would strand that board. It touches only the supply channel of mismatched docks
+      (via <code>_VORTAC_DOCK_POWER_SYNC</code>) and reads host memory only, so a consistent
+      chain costs no LED traffic.</li>
   <li>The supply is left alone at <code>klippy:ready</code> — every board is alive by then, and
-      nothing may be switched off before the auto-detect has established which dock is empty.</li>
+      nothing may be switched off before the auto-detect has found the empty docks.</li>
 </ul>
 
-<h4>Other things this buys you</h4>
+<h4 id="dock-power-extras">Other things this buys you</h4>
 <ul>
-  <li><strong>Dead pads at an empty dock.</strong> Exposed 24&nbsp;V pads sit exactly where
+  <li><strong>Dead pads at an empty dock</strong> — exposed 24&nbsp;V pads sit exactly where
       filament scraps and swarf land.</li>
-  <li><strong>Unambiguous CAN UUID mapping.</strong> WS2812 latch, so
+  <li><strong>Unambiguous CAN UUID mapping</strong> — WS2812 latch, so
       <code>VORTAC_DOCK_POWER DOCK=dockN VALUE=1 ONLY=1 FORCE=1</code>, then
-      <code>systemctl stop klipper</code>, then <code>canbus_query.py</code> — only the one
-      powered board answers, which makes <code>flash_can.py</code> safe to aim.</li>
+      <code>systemctl stop klipper</code>, then <code>canbus_query.py</code>: only the one powered
+      board answers, which makes <code>flash_can.py</code> safe to aim.</li>
   <li><strong>Bus fault isolation</strong> while debugging a board that takes the whole bus
       down.</li>
 </ul>
 
 <div class="callout warn">
 <p><strong>Not possible, for the record:</strong> staggering the power-up to soften PSU inrush
-(the LED is programmed after the boards are needed — hardware-only problem); switching docks off
-automatically on <code>M112</code> or a shutdown (a shut-down MCU accepts no
-<code>SET_LED</code>); and saving power by de-energizing parked tools during a print (it costs an
+(the LED is programmed after the boards are needed — a hardware-only problem); switching docks
+off automatically on <code>M112</code> or a shutdown (a shut-down MCU accepts no
+<code>SET_LED</code>); saving power by de-energizing parked tools during a print (it costs an
 MCU, and it would break pre-heating the next tool while it is parked).</p>
 </div>
 
-<h3>Dock calibration context</h3>
-<p><code>VORTAC_SELECT_DOCK DOCK=dockN</code> runs detection and stores the detected dock/tool
-pair. <code>VORTAC_DOCK_CAL_SAVE</code> saves the current hooked/engage XYZ to that selected
-tool/dock and fails if no tool was detected. <code>VORTAC_DOCK_SAVE_POS</code> additionally
-refuses unless the gantry state is <code>flat</code>.</p>
+<h3 id="dock-calibration">Dock calibration context</h3>
+<p>Procedure: <a href="calibration.html#dock-positions">Calibration → Dock positions</a>. The
+commands behind it:</p>
+<ul>
+  <li><code>VORTAC_SELECT_DOCK DOCK=dockN</code> runs detection (<code>DETECT=0</code> uses the
+      existing map) and selects the dock and the tool detected in it; it fails if the dock is
+      empty.</li>
+  <li><code>VORTAC_DOCK_CAL_SAVE</code> saves the current position to the selected tool/dock.
+      <code>VORTAC_DOCK_SAVE_POS DOCK=dockN [TOOL=…]</code> does the same without a selection
+      (default: the held tool).</li>
+  <li>Both store <code>toolhead.get_position()</code> as <code>params_&lt;dock&gt;_x/y/z</code>
+      and <strong>both refuse unless the gantry is <code>flat</code></strong> (when
+      <code>[vortac_qgl_state]</code> exists). Run <code>SAVE_CONFIG</code> afterwards.</li>
+</ul>
 
+<h3 id="manager-status">Status and Python API</h3>
+<p>Status (<code>printer.vortac_manager</code>):</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>current_tool</code></td><td>held tool id, or <code>None</code></td></tr>
+<tr><td><code>tools</code></td><td>registered (available) tool ids</td></tr>
+<tr><td><code>dock_occupancy</code></td><td><code>{dock: tool_id | None}</code></td></tr>
+<tr><td><code>park_dock</code></td><td><code>{tool_id: dock}</code> — where a held tool goes back to</td></tr>
+<tr><td><code>dock_detection_valid</code></td><td>a detection has run (vs. the <code>home_dock</code> bootstrap)</td></tr>
+<tr><td><code>dock_uncertain</code></td><td>docks the last detection could not resolve</td></tr>
+<tr><td><code>dock_power</code></td><td><code>{dock: bool}</code> policy state; <code>{}</code> when power management is off</td></tr>
+<tr><td><code>dock_power_mode</code>, <code>argb_status_mode</code>, <code>park_heater</code></td><td>configured modes</td></tr>
+<tr><td><code>calibration_dock</code>, <code>calibration_tool</code></td><td>selection of <code>VORTAC_SELECT_DOCK</code></td></tr>
+<tr><td><code>qgl_state</code></td><td><code>flat</code> / <code>tilted</code>, or <code>None</code> without qgl_state</td></tr>
+<tr><td><code>tool_temps</code></td><td><code>{tool_id: {print_temp, retracted}}</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Python API for other extras (used by vortac_offset_cal and vortac_qgl_state):
+<code>change_tool(target, gcmd)</code> (<code>None</code> = empty carriage),
+<code>set_tool_offset_z(tool, value, adjust_live=True)</code>,
+<code>set_tool_offset_xy(tool, x, y)</code>, <code>apply_held_tool_offsets(gcmd=None)</code>,
+and the <code>cold_pickup</code> flag.</p>
+
+<!-- ================================================================== -->
 <h2 id="vortac-qgl-state">vortac_qgl_state — [vortac_qgl_state]</h2>
-<p>Toggles the gantry between <strong>frame-flat</strong> (dock geometry valid) and
-<strong>bed-flat</strong> (printing geometry valid) without re-probing — and with it the
-whole coordinate system, so the printer effectively has two: one for the docks and one
-for printing.</p>
+<p><strong>What it does:</strong> toggles the gantry between <strong>frame-flat</strong> (dock
+geometry valid) and <strong>bed-flat</strong> (print geometry valid) without re-probing — and
+with it the whole coordinate system, so the printer effectively has two: one for the docks and
+one for printing. <strong>When you need it:</strong> whenever the bed is trammed with QGL and the
+docks hang on the frame, i.e. on the Vortac. Without it the manager still zeroes offsets and
+suspends the mesh during a change, but the gantry stays tilted at the docks.</p>
+
 <div class="callout tip">
-  <p><strong>Two coordinate systems.</strong> The gantry orientation is only half of the
-  frame change. Everything derived from probing the <em>bed</em> is valid bed-flat and
-  wrong frame-flat, so <code>VORTAC_GANTRY_FLAT</code> enters the <strong>dock
-  frame</strong> and <code>VORTAC_GANTRY_TILT</code> restores the <strong>print
+  <p><strong>Two coordinate systems.</strong> Everything derived from probing the
+  <em>bed</em> is valid bed-flat and wrong frame-flat. So <code>VORTAC_GANTRY_FLAT</code> enters
+  the <strong>dock frame</strong> and <code>VORTAC_GANTRY_TILT</code> restores the <strong>print
   frame</strong>:</p>
   <ul>
-    <li><strong>Bed mesh</strong> — a move transform on every <code>G1</code>; it would
-        shift the dock Z by the (edge-clamped) mesh value at the dock XY, and a mesh
-        probed bed-tilted is meaningless frame-flat. Suspended on FLAT, handed back on
-        TILT (a mesh loaded or probed in the meantime is never clobbered).</li>
-    <li><strong>Gcode offset</strong> — tool offsets, hand-set
-        <code>SET_GCODE_OFFSET</code> and live babystepping all shift <code>G1</code>
-        moves, and dock positions are taught in kinematic coordinates. Captured and
-        zeroed on FLAT, <em>added back on top of whatever is live</em> on TILT — an
-        offset that is taken out of the way always comes back, and babystepping done
-        inside the dock frame survives too.</li>
-    <li><strong>Probe offsets</strong> are <em>not</em> part of this: XY is a machine
-        constant, <code>z_offset</code> is 0 (<a href="#probe-z-check">probe z_offset
-        check</a>). Nothing to switch.</li>
+    <li><strong>Bed mesh</strong> — a move transform on every <code>G1</code>. Suspended on FLAT,
+        handed back on TILT; a mesh loaded or probed in the meantime is never clobbered.</li>
+    <li><strong>G-code offset</strong> — tool offsets, hand-set values and babystepping. Captured
+        and zeroed on FLAT, <em>added back on top of whatever is live</em> on TILT, so babystepping
+        done inside the dock frame survives too.</li>
+    <li><strong>Probe offsets</strong> are <em>not</em> part of this: XY is a machine constant,
+        <code>z_offset</code> is 0 (<a href="#probe-z-check">probe z_offset check</a>).</li>
   </ul>
-  <p>This makes the toggle a complete frame switch for manual use as well — dock teaching
-  right after a hand-triggered <code>VORTAC_GANTRY_FLAT</code> records clean kinematic
-  positions. Set <code>manage_coordinate_system: False</code> to keep the toggle
-  gantry-only (the manager then does the zeroing and mesh suspension itself during a tool
-  change, as before).</p>
+  <p>This makes the toggle a complete frame switch for manual use as well — dock teaching right
+  after a hand-triggered <code>VORTAC_GANTRY_FLAT</code> records clean kinematic positions.</p>
 </div>
-<p>During a tool change <code>vortac_manager</code> delegates the frame switch to this
-module and <em>takes the captured offset over</em>: TILT must not restore the leaving
-tool's offsets, the manager applies the arriving tool's offsets plus the carried
-babystep in its final step. That debt is held on the manager (not in a local), so a
-change that aborts between the two still re-applies it on the next attempt.</p>
+
+<h3 id="qgl-mechanic">Mechanic</h3>
 <ul>
-  <li><strong>Mechanic:</strong> at <code>klippy:ready</code>, hooks
-      <code>quad_gantry_level.z_helper.adjust_steppers</code> to capture each delta vector into
-      <code>stored_deltas</code>. FLAT replays <code>−stored_deltas</code>, TILT replays
-      <code>+stored_deltas</code>. Wraps <code>QUAD_GANTRY_LEVEL</code> to zero
-      <code>stored_deltas</code> when re-running while flat, so the new measurement starts
-      clean.</li>
-  <li><strong>Reset:</strong> <code>homing:home_rails_end</code> on any
-      <code>stepper_z*</code> clears state and sets it to <code>flat</code>.</li>
-  <li><strong>State is RAM only</strong> — power cycle, mid-print loss, or a fresh Z-home
-      invalidates it; the user must re-run QGL.</li>
-  <li><strong>Manager dependency:</strong> <code>VORTAC_DOCK_SAVE_POS</code> refuses unless
-      <code>state == 'flat'</code>.</li>
-  <li><strong>QGL ends tilted by definition</strong>, so the wrapped
-      <code>QUAD_GANTRY_LEVEL</code> also restores the print frame — a QGL run out of a
-      hand-triggered FLAT never leaves a silently suspended mesh behind.</li>
-  <li><strong>The frame survives a Z home:</strong> <code>home_rails_end</code> resets the
-      deltas and the state, but deliberately leaves the parked mesh and offset alone —
-      dropping them would lose them for good, and the next TILT hands them back regardless
-      of how Z was homed. Both are RAM only, like the gantry state itself.</li>
-  <li><strong>Status:</strong> <code>frame</code> (<code>print</code>|<code>dock</code>),
-      <code>saved_offset</code>, <code>mesh_suspended</code> and
-      <code>manages_frame</code> are exported alongside <code>state</code> /
-      <code>stored_deltas</code>; <code>VORTAC_QGL_STATUS</code> prints all of it.</li>
+  <li><strong>Capture:</strong> at <code>klippy:ready</code> it wraps
+      <code>quad_gantry_level.z_helper.adjust_steppers</code> and adds every delta vector QGL
+      applies to <code>stored_deltas</code> (across QGL's retries and repeated runs). FLAT
+      replays <code>−stored_deltas</code>, TILT <code>+stored_deltas</code>, both through the
+      unwrapped helper at <code>flatten_speed</code> (or <code>SPEED=</code>).</li>
+  <li><strong>QGL wrapper:</strong> a <code>QUAD_GANTRY_LEVEL</code> started while flat zeroes
+      <code>stored_deltas</code> first, so the new measurement starts clean. QGL ends tilted by
+      definition, so the wrapper also restores the print frame — a QGL out of a hand-triggered
+      FLAT never leaves a suspended mesh behind.</li>
+  <li><strong>Z home resets the gantry state:</strong> <code>homing:home_rails_end</code> on any
+      <code>stepper_z*</code> zeroes the deltas and sets <code>flat</code>. The parked mesh and
+      offset are deliberately kept — the next TILT hands them back.</li>
+  <li><strong>RAM only:</strong> power cycle, mid-print loss or a fresh Z home invalidate it;
+      re-run QGL.</li>
+  <li><strong>Held tool after TILT:</strong> TILT asks the manager to apply a held tool's
+      offsets if they are not active (after an abort, or a tool declared in the dock frame).</li>
 </ul>
 
-<h2 id="vortac-offset-cal">vortac_offset_cal — [vortac_offset_cal &lt;name&gt;]</h2>
-<p>Measures tool offsets against fixed contact sensors. One section per sensor; <code>axes</code>
-says what it measures &mdash; <code>z</code> (a Sexbolt switch), <code>xy</code> (a Nudge pin
-touched from the side) or <code>xyz</code> (one Nudge for both) &mdash; and each axis has at most
-one sensor (checked at connect). The first section registers the commands; they run across all
-sensors. Setup, procedure and every error message: <a href="print-calibration.html#offset-cal">Print
-Calibration &rarr; Measuring Z</a> and <a href="print-calibration.html#offset-cal-xy">XY with the
-sensor</a>.</p>
-<ul>
-  <li><strong>One run, one pickup per tool:</strong> P on the Z sensor (empty carriage), then per
-      tool N on the Z sensor and the centre on the XY sensor. All travel runs at the highest
-      <code>safe_z</code> of every sensor, then down to the target sensor's own <code>safe_z</code>.
-      <code>AXES=</code> limits the run; XY without Z needs measured Z offsets (an
-      <code>xyz</code> sensor touches the pin top for it instead).</li>
-  <li><strong>XY principle:</strong> nozzle XY offset <code>= C &minus; position XY</code>, C = pin
-      centre in toolhead coordinates, the mean of two opposite touches per axis (X at the guess,
-      then Y at the corrected X &mdash; chord midpoints lie on the centre line). No K: an error in
-      <code>position</code> X/Y is common to every tool. Touch height = pin top &minus;
-      <code>approach_depth</code>; pin top on an <code>xy</code> sensor = <code>position</code> Z +
-      (Z offset &minus; K of the Z sensor) &mdash; <code>position</code> Z + N &minus; P when Z was
-      measured in the same run &mdash; so a babystep fold leaves it alone (an <code>xy</code>
-      sensor therefore needs a Z sensor, checked at connect); on an <code>xyz</code> sensor the
-      nozzle's own Z touch N. <code>VORTAC_OFFSET_CAL_PIN_TOP</code> computes
-      <code>position</code> Z (toolhead Z &minus; (Z offset &minus; K)) while a measured nozzle
-      presses the pin. Saved through the manager's <code>set_tool_offset_xy</code>
-      (writes <code>measured_offset_x/y</code>, moves a held tool's live offset by the delta; the
-      mesh lookup follows through the <code>SET_GCODE_OFFSET</code> hook).</li>
-  <li><strong>XY motion:</strong> per side: travel at <code>safe_z</code> to
-      <code>approach_distance</code> beside the guess, a guarded descent to the touch height
-      (a <code>HomingMove</code> with <code>check_triggered=False</code>: stopping early means the
-      nozzle came down on the pin &rarr; error), a sweep towards the opposite start point until
-      the pin fires (on X or Y, fast then <code>samples</code> slow
-      touches with lateral <code>retract_dist</code> back-offs, median, spread check). The XY
-      sensor's endstop carries the X, Y (CoreXY: A and B) and Z steppers. Every move is a
-      <code>HomingMove</code> checked on its own axis, never <code>probing_move</code>: its
-      no-movement check fails on any attached stepper that stood still (the Z steppers of a side
-      touch). After the guarded descent the sensor is also queried, so a touch in the last
-      hundredth still stops the run.</li>
-  <li><strong>Principle:</strong> <code>P</code> = probe trigger on the sensor head (empty
-      carriage), <code>N</code> = nozzle trigger on the sensor switch, Z offset
-      <code>= N &minus; P + K</code>. <code>K</code> = <code>trigger_compensation</code>, set by
-      folding a babystep, stored in the SAVE_CONFIG block only. P is measured once per run and
-      not stored, so P and N always come from the same run.</li>
-  <li><strong>Z mechanic:</strong> the switch is an MCU endstop on all Z steppers (also listed by
-      <code>QUERY_ENDSTOPS</code> as <code>vortac_&lt;name&gt;</code>); P uses the probe's own
-      MCU endstop directly. Both go through the homing module's <code>probing_move</code>, in raw
-      toolhead coordinates (<code>toolhead.manual_move</code>), so mesh and G-code offset take no
-      part. P is touched at <code>probe_position</code> (default <code>position</code> X/Y). Going direct skips the probe's activate/deactivate G-code &mdash; fine for the fixed
-      carriage probe, not for a deployable one. No probe session is opened, so the probe guard
-      (<code>_ensure_no_tool_for_probing</code>) is called explicitly before P.</li>
-  <li><strong>Z motion:</strong> up to <code>safe_z</code> if lower, XY travel, down to
-      <code>safe_z</code>, then an armed descent at <code>speed</code> to the bottom of the search
-      window (<code>expected &plusmn; search_range</code>), then <code>samples</code> slow touches at <code>probe_speed</code> with
-      <code>retract_dist</code> lifts at <code>lift_speed</code>. Median result; spread above
-      <code>sample_tolerance</code> is an error, so is a median above the window. Expected height: probe <code>position</code> Z;
-      nozzle <code>P + Z offset &minus; K</code> (K only for measured tools &mdash; a CAD <code>nozzle_offset_z</code> carries none), at <code>position</code> X/Y +
-      <code>nozzle_offset_x/y</code>. Right after P the <code>safe_z</code> rule is checked again
-      with the real P for every requested tool.</li>
-  <li><strong>Tool handling:</strong> parks a held tool and measures P (only when Z is measured), picks every requested tool
-      cold (<code>cold_pickup</code> on the manager: no heat, no prime, no activate hook; a
-      pending park retract stays recorded) and, on success, restores
-      the carriage it started with (a held tool that was itself measured stays cold; an
-      unmeasured one gets a normal pickup). <code>END_TOOL=&lt;name&gt;</code> (one of the measured
-      tools) is measured last and stays on the carriage instead of that restore, cold. The
-      manager marks a held tool as <code>cold_tool</code> from the moment it is fetched until its
-      pickup is complete (always after a cold pickup, also after a change that failed before its
-      last steps). A <code>T&lt;n&gt;</code> for that held tool completes the pickup with no
-      motion: heat to print temperature and wait, give back the park retract, run the activate
-      hook (if any of it fails the mark stays and <code>T&lt;n&gt;</code> again retries; the
-      nozzle may already be hot then). Parking a marked tool skips its deactivate hook &mdash; it
-      was never activated.
-      Results are reported and applied <em>before</em> that restore. On an error at the sensor it lifts to <code>safe_z</code>; an error in a tool change
-      is left to the manager (no blind lift with a tool half-hooked). No offset changes on
-      error. <code>TOOL=ALL</code> = every available tool in <code>tool_index</code> order,
-      <code>TOOL=a,b</code> = the listed tools in that order; no <code>TOOL</code> = the held tool.
-      Refuses while printing with a tool held (an empty carriage during a print is
-      <code>PRINT_START</code>, before anything is printed &mdash; that is where it runs), unhomed, without QGL (or in
-      the dock frame), or with a measured tool heating or above 50&nbsp;°C. Z results are applied
-      through the manager's <code>set_tool_offset_z</code> (writes
-      <code>measured_offset_z</code>), which keeps the live offset of a held tool in step.</li>
-  <li><strong>Babystep fold</strong> (<code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>, runs on the Z
-      sensor): needs a held,
-      measured tool (<code>measured_offset_z</code> set) in the print frame with its offsets
-      applied. <code>b</code> = live Z offset &minus; the
-      held tool's Z offset; refused above &plusmn;1&nbsp;mm (&plusmn;2.5&nbsp;mm while K is untuned). <code>K += b</code>, and the Z offset of every
-      tool that has a <code>measured_offset_z</code> <code>+= b</code> &mdash; disabled (ghost) tools
-      included, so they come back consistent. Unmeasured tools
-      keep their rough <code>nozzle_offset_z</code>. The held tool's live offset already
-      contains <code>b</code> and stays as it is.</li>
-  <li><strong>Checks at startup:</strong> Z sensor: <code>safe_z &gt; position Z + search_range</code> (config
-      load); then at <code>klippy:connect</code>: <code>[vortac_manager]</code> present, one sensor
-      per axis, probe (Z sensor only) and sensor endstops usable (have steppers),
-      <code>probe_position</code> and every available tool's <code>position + nozzle_offset_x/y</code>
-      (XY sensor: all four start points <code>&plusmn; approach_distance</code>) inside the X/Y
-      limits, an <code>xy</code> sensor has a Z sensor, the XY touch height not below the Z minimum,
-      <code>position Z &minus; search_range</code> not below the Z minimum, every tool's window top
-      (<code>position Z + Z offset &minus; K + search_range</code>, K only for measured tools) below <code>safe_z</code>, and
-      <code>safe_z</code> not above the Z maximum. Any failure is a config error.</li>
-</ul>
+<h3 id="qgl-manager">Hand-off with the manager</h3>
+<p>During a tool change the manager delegates the frame switch to this module and <em>takes the
+captured offset over</em> (<code>take_saved_offset()</code>): TILT must not restore the leaving
+tool's offsets — the manager applies the arriving tool's offsets plus the carried babystep
+itself in its last step. <code>VORTAC_DOCK_CAL_SAVE</code> and <code>VORTAC_DOCK_SAVE_POS</code>
+refuse unless <code>state</code> is <code>flat</code>. Workflow:
+<a href="configuration.html#gantry-workflow">Configuration → Gantry workflow</a>.</p>
+
+<h3 id="qgl-options">Config options</h3>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>pin</code></td><td>required</td><td>sensor switch pin (endstop syntax: <code>^</code> pull-up, <code>!</code> invert)</td></tr>
-<tr><td><code>axes</code></td><td><code>z</code></td><td>what the sensor measures: <code>z</code>, <code>xy</code> or <code>xyz</code>; one sensor per axis</td></tr>
-<tr><td><code>position</code></td><td>required</td><td>X, Y: machine (toolhead) coordinates with no tool held and the probe exactly over the sensor centre (the XY reference). Z: Z sensor &mdash; the rough height the probe triggers at on it; <code>xy</code> sensor &mdash; the pin top relative to the Z sensor (toolhead Z where a measured nozzle touches it minus (its Z offset &minus; K), &plusmn;0.3&nbsp;mm; <code>VORTAC_OFFSET_CAL_PIN_TOP</code> prints it). Each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code></td></tr>
-<tr><td><code>probe_position</code></td><td><code>position</code> X, Y</td><td>Z sensors only: where the probe touches for P (a rigid part of the sensor; K takes the height difference)</td></tr>
-<tr><td><code>approach_distance</code> / <code>approach_depth</code></td><td><code>5.0</code> / <code>1.0</code></td><td>XY sensors only: start of the side touches beside the centre guess / nozzle tip below the pin top (mm)</td></tr>
-<tr><td><code>safe_z</code></td><td>required</td><td>travel height to and above the sensor; must lie above every search window (see startup checks)</td></tr>
-<tr><td><code>search_range</code></td><td><code>2.0</code></td><td>trigger window &plusmn; around the expected height (mm, &gt; 0)</td></tr>
-<tr><td><code>speed</code> / <code>probe_speed</code></td><td><code>5</code> / <code>1</code></td><td>armed fast descent or sweep (also the guarded descent beside an XY pin) / slow sample touches (mm/s)</td></tr>
-<tr><td><code>travel_speed</code> / <code>lift_speed</code></td><td><code>150</code> / <code>10</code></td><td>travel to and above the sensor (Z clamped to <code>max_z_velocity</code>) / short retracts between samples (mm/s)</td></tr>
-<tr><td><code>retract_dist</code></td><td><code>1.0</code></td><td>back-off between samples, up for Z, sideways for XY (mm)</td></tr>
-<tr><td><code>samples</code> / <code>sample_tolerance</code></td><td><code>3</code> / <code>0.02</code></td><td>touches per measurement (&ge; 1, median used) / allowed spread (mm)</td></tr>
-<tr><td><code>trigger_compensation</code></td><td><code>2.0</code> until tuned</td><td>Z sensors only. K &mdash; SAVE_CONFIG block only, never in the file. Untuned it is a built-in 2.0&nbsp;mm (first layer high, never in the bed); the first fold sets it. The search window leaves K out for tools never measured &mdash; their CAD <code>nozzle_offset_z</code> carries none.</td></tr>
+<tr><td><code>flatten_speed</code></td><td>5.0</td><td>mm/s for the FLAT/TILT replay (&gt; 0); <code>SPEED=</code> overrides per call</td></tr>
+<tr><td><code>manage_coordinate_system</code></td><td>True</td><td>switch mesh and G-code offset along with the gantry. <code>False</code> keeps the toggle gantry-only; the manager then zeroes the offset and suspends the mesh itself during a tool change</td></tr>
+</tbody>
+</table>
+</div>
+<p>Requires <code>[quad_gantry_level]</code> (config error at <code>klippy:ready</code>
+otherwise).</p>
+
+<h3 id="qgl-status">Status (<code>printer.vortac_qgl_state</code>)</h3>
+<p><code>state</code> (<code>flat</code>|<code>tilted</code>), <code>stored_deltas</code>,
+<code>flatten_speed</code>, <code>hooked</code> (QGL wrapper installed), <code>frame</code>
+(<code>print</code>|<code>dock</code>), <code>manages_frame</code>, <code>saved_offset</code>,
+<code>mesh_suspended</code>. <code>VORTAC_QGL_STATUS</code> prints the same.</p>
+
+<!-- ================================================================== -->
+<h2 id="vortac-offset-cal">vortac_offset_cal — [vortac_offset_cal &lt;name&gt;]</h2>
+<p><strong>What it does:</strong> measures tool offsets against fixed contact sensors and stores
+them as <code>measured_offset_*</code>. One section per sensor; <code>axes</code> says what it
+measures — <code>z</code> (a Sexbolt switch), <code>xy</code> (a Nudge pin touched from the
+side) or <code>xyz</code> (one Nudge for both). Each axis has at most one sensor. The first
+section registers the commands; they run across all sensors. <strong>When you need it:</strong>
+for measured instead of CAD offsets, typically in every <code>PRINT_START</code>.</p>
+<p>Setup, procedure and every error message: <a href="tool-offsets.html#offset-cal">Tool Offsets →
+Measuring Z</a> and <a href="tool-offsets.html#offset-cal-xy">XY with the sensor</a>.</p>
+
+<h3 id="oc-principle">Measuring principle</h3>
+<p><strong>Z:</strong> <code>P</code> = toolhead Z where the probe triggers on the sensor (empty
+carriage, at <code>probe_position</code>), <code>N</code> = toolhead Z where the nozzle triggers
+it. Z offset <code>= N − P + K</code>. <code>K</code> (<code>trigger_compensation</code>) absorbs
+the different trigger travel of probe and switch plus the first-layer preference. It is set by
+folding a babystep and lives in the SAVE_CONFIG block only. P is measured once per run and never
+stored, so P and N always come from the same run.</p>
+<p><strong>XY:</strong> nozzle XY offset <code>= C − position XY</code>. C is the pin centre in
+toolhead coordinates, the mean of two opposite touches per axis — X at the guess, then Y at the
+corrected X (chord midpoints lie on the centre line). There is no XY K: an error in
+<code>position</code> X/Y is common to every tool.</p>
+<p><strong>XY touch height</strong> = pin top − <code>approach_depth</code>. The pin top is:</p>
+<ul>
+  <li>on an <code>xyz</code> sensor: the nozzle's own Z touch N;</li>
+  <li>on an <code>xy</code> sensor: <code>position</code> Z + N − P when Z was measured in the
+      same run, otherwise <code>position</code> Z + (Z offset − K of the Z sensor). Both are
+      K-free, so a babystep fold does not move it — and an <code>xy</code> sensor therefore needs
+      a Z sensor. <code>VORTAC_OFFSET_CAL_PIN_TOP</code> computes <code>position</code> Z
+      (toolhead Z − (Z offset − K)) while a measured nozzle just triggers the pin from
+      above.</li>
+</ul>
+
+<h3 id="oc-motion">Motion</h3>
+<p>All moves run in raw toolhead coordinates (<code>toolhead.manual_move</code>), so mesh and
+G-code offset take no part. Travel runs at the highest <code>safe_z</code> of all sensors, then
+down to the target sensor's own <code>safe_z</code>. Every armed move is a Klipper
+<code>HomingMove</code> whose "triggered before moving" check looks only at the steppers of the
+moving axis — <code>probing_move</code> is not used, because its no-movement check fails on any
+attached stepper that stood still.</p>
+<ul>
+  <li><strong>Endstops:</strong> the sensor pin is an MCU endstop on the Z steppers (an
+      <code>xy</code>/<code>xyz</code> sensor: X, Y and Z steppers — on CoreXY A and B), attached
+      at <code>klippy:mcu_identify</code> and listed by <code>QUERY_ENDSTOPS</code> as
+      <code>vortac_&lt;name&gt;</code>. P uses the probe's own MCU endstop directly; that skips
+      the probe's activate/deactivate G-code — fine for the fixed carriage probe, not for a
+      deployable one. No probe session is opened, so the probe guard is called explicitly before
+      P.</li>
+  <li><strong>Z touch:</strong> armed descent at <code>speed</code> towards the bottom of the
+      window (<code>expected ± search_range</code>), then <code>samples</code> slow touches at
+      <code>probe_speed</code> with <code>retract_dist</code> lifts at <code>lift_speed</code>.
+      Median result; a spread above <code>sample_tolerance</code> or a median above the window is
+      an error. Expected height: probe = <code>position</code> Z; nozzle =
+      <code>P + Z offset − K</code> (K only for measured tools — a CAD
+      <code>nozzle_offset_z</code> carries none), at <code>position</code> X/Y +
+      <code>nozzle_offset_x/y</code>. Right after P the <code>safe_z</code> rule is checked again
+      with the real P.</li>
+  <li><strong>XY side touch:</strong> per side, travel to <code>approach_distance</code> beside
+      the guess, a guarded descent to the touch height that must <em>not</em> trigger (it would
+      mean the nozzle came down on the pin; the sensor is also queried at the bottom), then a sweep
+      towards the opposite start point until the pin fires: fast, then <code>samples</code> slow
+      touches with sideways <code>retract_dist</code> back-offs, median, spread check.</li>
+</ul>
+
+<h3 id="oc-run">A <code>VORTAC_OFFSET_CAL</code> run</h3>
+<ol>
+  <li>Checks: refuses while printing with a tool held (an empty carriage during a print is
+      <code>PRINT_START</code> before the first tool change — that is where it runs), unhomed,
+      without QGL (or in the dock frame), or with a measured tool heating or above
+      50&nbsp;°C.</li>
+  <li>If Z is measured: parks a held tool and measures P.</li>
+  <li>Picks every requested tool once, <strong>cold</strong> (<code>cold_pickup</code>: no heat,
+      no prime, no activate hook; a pending park retract stays recorded), and measures Z, then
+      XY.</li>
+  <li>Reports and, with <code>SAVE=1</code>, applies the results <em>before</em> restoring the
+      carriage, so a failing tool change cannot lose them. Z goes through
+      <code>set_tool_offset_z</code>, XY through <code>set_tool_offset_xy</code>; both move a held
+      tool's live offset by the delta. Run <code>SAVE_CONFIG</code> to persist.</li>
+  <li>Restores the carriage it started with: a held tool that was itself measured stays cold, an
+      unmeasured one gets a normal pickup. With <code>END_TOOL=&lt;name&gt;</code> (one of the
+      measured tools) that tool is measured last and stays on the carriage instead, cold — its
+      <code>T&lt;n&gt;</code> completes the pickup (<a href="#tool-temperature">cold tool</a>).</li>
+</ol>
+<p>Parameters: <code>TOOL=</code> (held tool by default, <code>a,b</code> = those tools in that
+order, <code>ALL</code> = every available tool by index), <code>AXES=z|xy|xyz</code> (default:
+every axis with a sensor; XY without Z needs measured Z offsets unless the XY sensor is
+<code>xyz</code>), <code>SAVE=1</code>, <code>END_TOOL=</code>. On an error at the sensor it lifts
+to <code>safe_z</code>; an error inside a tool change is left to the manager (no blind lift with a
+tool half-hooked). No offset changes on error.</p>
+
+<h3 id="oc-fold">Babystep fold</h3>
+<p><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (also reached via the UIs' "save Z offset"
+buttons) runs on the Z sensor. It needs a held, measured tool in the print frame with its
+offsets applied.</p>
+<ul>
+  <li><code>b</code> = live Z offset − the held tool's Z offset; refused above ±1&nbsp;mm
+      (±2.5&nbsp;mm while K is untuned).</li>
+  <li><code>K += b</code>, and every tool with a <code>measured_offset_z</code> gets
+      <code>+= b</code> — disabled (ghost) tools included, so they come back consistent. Unmeasured
+      tools keep their rough <code>nozzle_offset_z</code>.</li>
+  <li>The held tool's live offset already contains <code>b</code> and stays as it is.</li>
+</ul>
+<p>Background on K: <a href="tool-offsets.html#offset-cal-k">Tool Offsets → K</a>.</p>
+
+<h3 id="oc-checks">Startup checks</h3>
+<p>Any failure is a config error, so a bad setup fails at startup instead of halfway through a
+measurement.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>When</th><th>Check</th></tr></thead>
+<tbody>
+<tr><td>config load</td><td><code>axes</code> valid; Z sensor: <code>safe_z &gt; position Z + search_range</code></td></tr>
+<tr><td><code>klippy:connect</code></td><td><code>[vortac_manager]</code> present; one sensor per axis; an <code>xy</code> sensor has a Z sensor; sensor endstop (and for a Z sensor the probe endstop) usable, i.e. has steppers</td></tr>
+<tr><td><code>klippy:connect</code> (reach)</td><td><code>probe_position</code> and every available tool's <code>position + nozzle_offset_x/y</code> inside the X/Y limits (XY sensor: all four start points <code>± approach_distance</code>); <code>position Z − search_range</code> and the XY touch height not below Z min; every tool's window top (<code>position Z + Z offset − K + search_range</code>, K only for measured tools) below <code>safe_z</code>; <code>safe_z</code> not above Z max</td></tr>
 </tbody>
 </table>
 </div>
 
+<h3 id="oc-options">Config options</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>pin</code></td><td>(required)</td><td>sensor switch pin (endstop syntax: <code>^</code> pull-up, <code>!</code> invert)</td></tr>
+<tr><td><code>axes</code></td><td>z</td><td>what the sensor measures: <code>z</code>, <code>xy</code> or <code>xyz</code>; one sensor per axis</td></tr>
+<tr><td><code>position</code></td><td>(required)</td><td>X, Y: toolhead coordinates with no tool held and the probe exactly over the sensor centre (the XY reference); each nozzle goes to X, Y plus its <code>nozzle_offset_x/y</code>. Z: on a Z sensor the rough probe trigger height; on an <code>xy</code> sensor the pin top relative to the Z sensor (±0.3&nbsp;mm; <code>VORTAC_OFFSET_CAL_PIN_TOP</code> prints it)</td></tr>
+<tr><td><code>safe_z</code></td><td>(required)</td><td>travel height to and above the sensor; must lie above every search window</td></tr>
+<tr><td><code>probe_position</code></td><td><code>position</code> X, Y</td><td>Z sensors only: where the probe touches for P (any rigid part of the sensor; K takes the height difference)</td></tr>
+<tr><td><code>approach_distance</code></td><td>5.0</td><td>XY sensors only: mm beside the centre guess where the side touches start</td></tr>
+<tr><td><code>approach_depth</code></td><td>1.0</td><td>XY sensors only: mm the nozzle tip goes below the pin top</td></tr>
+<tr><td><code>search_range</code></td><td>2.0</td><td>mm trigger window ± around the expected height (&gt; 0)</td></tr>
+<tr><td><code>speed</code></td><td>5</td><td>mm/s armed fast descent or sweep, also the guarded descent beside an XY pin</td></tr>
+<tr><td><code>probe_speed</code></td><td>1</td><td>mm/s slow sample touches</td></tr>
+<tr><td><code>travel_speed</code></td><td>150</td><td>mm/s travel to and above the sensor (Z part clamped to <code>max_z_velocity</code>)</td></tr>
+<tr><td><code>lift_speed</code></td><td>10</td><td>mm/s short retracts between samples</td></tr>
+<tr><td><code>retract_dist</code></td><td>1.0</td><td>mm back-off between samples — up for Z, sideways for XY</td></tr>
+<tr><td><code>samples</code></td><td>3</td><td>touches per measurement (≥ 1, median used)</td></tr>
+<tr><td><code>sample_tolerance</code></td><td>0.02</td><td>mm allowed spread of the samples</td></tr>
+<tr><td><code>trigger_compensation</code></td><td>2.0 until tuned</td><td>Z sensors only: K, SAVE_CONFIG block only — never in the file. Untuned it is a built-in 2.0&nbsp;mm (first layer high, never in the bed); the first fold sets it</td></tr>
+</tbody>
+</table>
+</div>
+
+<!-- ================================================================== -->
 <h2 id="include-with">include_with — [include_with &lt;namespace&gt; &lt;filename&gt;]</h2>
-<p>Loads one Klipper template under a remapped MCU namespace; auto-renames sections per
-<code>tool_index</code> so one PCB-level config can be instantiated N times. The user-facing
-behavior (rename table, overrides, skip lists, pretty names) is documented in
-<a href="configuration.html#include-with">Configuration</a>. Implementation notes:</p>
+<p><strong>What it does:</strong> loads one Klipper template (a tool-board config such as
+<code>mcu/SB2209.cfg</code>) under a remapped MCU name and renames its sections per tool, so one
+board template can be instantiated N times without "duplicate section" errors.
+<strong>When you need it:</strong> once per tool, after that tool's static
+<code>[mcu &lt;name&gt;]</code> section. User-facing behaviour (rename table, overrides, skip
+lists, pretty names): <a href="configuration.html#include-with">Configuration →
+include_with</a>. This section covers the implementation.</p>
+<p><code>&lt;filename&gt;</code> is resolved relative to the directory of
+<code>printer.cfg</code> (absolute paths work too). Every injected section is loaded right away,
+so the injected <code>[vortac_tool]</code> and hardware extras exist before the next config
+section is read.</p>
+
+<h3 id="include-with-options">Config options</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>tool_index</code></td><td>load order</td><td>explicit index; see <a href="#include-with-numbering">numbering</a></td></tr>
+<tr><td><code>mcu_from</code></td><td>first <code>[mcu &lt;name&gt;]</code> of the template</td><td>MCU name used in the template (error if neither is given)</td></tr>
+<tr><td><code>overrides</code></td><td>—</td><td><code>&lt;section&gt;.&lt;key&gt;: &lt;value&gt;</code> lines, <a href="#include-with-rewrite">details below</a></td></tr>
+<tr><td><code>skip_sections</code></td><td>see below</td><td>comma/newline list of original template sections to skip</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="include-with-numbering">tool_index numbering</h3>
 <ul>
-  <li><strong><code>tool_index</code> is assigned by LOAD ORDER for tool templates:</strong>
-      when the template carries a (non-skipped) <code>[vortac_tool …]</code> section, each
-      <code>[include_with]</code> takes the next value from a per-printer counter — the first
-      tool include in <code>tools.cfg</code> is 0, the next 1, … Commenting a tool out renumbers
-      the ones after it, which keeps Klipper's <code>extruder</code>/<code>extruder&lt;N&gt;</code>
-      contract intact. An explicit <code>tool_index:</code> wins; templates without a
-      <code>vortac_tool</code> section fall back to the namespace's trailing number
-      (<code>tool1</code> → 1, else the option is required). Mixing explicit indices with
-      auto-numbered includes is unsupported (the counter ignores explicit values).</li>
-  <li><strong>Display-prefix renaming:</strong> every named section gets the DISPLAY prefix
-      <code>&lt;namespace&gt;&lt;tool_index&gt;</code> (<code>[neopixel logo_rgb]</code> →
-      <code>[neopixel miniGrey1_logo_rgb]</code>; <code>miniPink</code> + index 0 →
-      <code>miniPink0_logo_rgb</code>) — the index makes <code>extruder1</code> ↔
-      <code>miniGrey1_*</code> visually matchable in Mainsail/Fluidd. Legacy digit-suffixed
-      namespaces (<code>tool1</code>) stay as-is. Exceptions: <code>[mcu]</code> and
-      <code>[vortac_tool]</code> keep the pure namespace. The display prefix shifts with
-      order-based renumbering — safe, because the renamed hardware sections never hold
-      SAVE_CONFIG data; address them index-proof in macros via
-      <code>{tool.display_name}_…</code>. Full rename table in
-      <a href="configuration.html#include-with">Configuration</a>.</li>
-  <li><strong><code>[vortac_tool TN]</code> injection:</strong> the template's
-      <code>vortac_tool</code> placeholder is renamed to
-      <code>[vortac_tool &lt;namespace&gt;]</code> (PURE name, no index — this is the persistence
-      anchor for SAVE_CONFIG'd dock positions), and <code>tool_index</code>,
-      <code>mcu_name</code> (= namespace), <code>display_name</code>
-      (<code>&lt;namespace&gt;&lt;index&gt;</code>), <code>canbus_uuid</code>
-      (from the static <code>[mcu &lt;namespace&gt;]</code> section) and
-      <code>extruder_name</code> (the renamed extruder) are auto-injected. Template values and
-      overrides win over the injection. <code>home_dock</code> is optional (docks come from
-      <code>VORTAC_DETECT</code> at runtime); it can be pinned via <code>overrides:</code>
-      (<code>vortac_tool TN.home_dock: dockX</code>). If SAVE_CONFIG's autosave block already
-      created the section
-      (persisted <code>params_*</code> dock positions), the injection MERGES into it —
-      calibration data is preserved.</li>
-  <li><strong>Status mirror (UI visibility):</strong> Klipper freezes the raw config
-      snapshot (<code>printer.configfile.config</code>) in <code>read_main_config()</code>,
-      BEFORE extras run — runtime-injected sections would be invisible to it, and Mainsail,
-      Fluidd and KlipperScreen all derive their tool/heater/fan/LED lists (and KlipperScreen
-      its <code>printer.extruders.count</code> menu gates) from exactly that dict. So after
-      each <code>read_dict</code> the injected section is mirrored into
-      <code>configfile.status_raw_config</code> with the same merge semantics (autosave-seeded
-      <code>params_*</code> keys survive). <code>status_raw_config</code> is not public Klipper
-      API; if an update moves it, include_with logs a warning and everything still works —
-      the UIs just stop listing the injected sections.</li>
-  <li><strong>Value rewrite:</strong> any <code>&lt;from&gt;:</code> pin token in option values
-      becomes <code>&lt;to&gt;:</code>; whole-string section refs
-      (<code>heater: extruder</code> → <code>heater: extruder1</code>) are fixed up.</li>
-  <li><strong>Built-in skip list</strong> for <code>tool_index ≥ 1</code>:
-      <code>resonance_tester</code>, <code>input_shaper</code>, <code>shaketune</code>
-      (Klipper singletons that can't be renamed). Config sections can also pass
-      <code>skip_sections:</code> as a comma/newline list.</li>
-  <li><strong>Overrides:</strong> the config option takes <code>section.key: value</code> lines;
-      a JSON dict (<code>{"section": {"key": "value"}}</code>, <code>null</code> deletes) is also
-      accepted and is the format of the programmatic <code>overrides=</code> argument.</li>
-  <li><strong>Programmatic API</strong> (used by <code>vortac_tool</code>):
-      <code>include_with_remap(printer, parent_config, filepath, namespace, mcu_from=None,
-      tool_index=0, overrides=None, skip_sections=None, template=None)</code>.</li>
+  <li><strong>Tool templates are numbered by load order.</strong> When the template carries a
+      non-skipped <code>[vortac_tool …]</code> section, each include takes the next value of a
+      per-printer counter: the first tool include in <code>tools.cfg</code> is 0, the next 1, …
+      Commenting a tool out renumbers the ones after it, which keeps Klipper's
+      <code>extruder</code>/<code>extruder&lt;N&gt;</code> contract intact.</li>
+  <li>An explicit <code>tool_index:</code> wins. Mixing explicit indices with auto-numbered
+      includes is unsupported (the counter ignores explicit values).</li>
+  <li>Templates without a <code>vortac_tool</code> section fall back to the namespace's trailing
+      number (<code>tool1</code> → 1), else the option is required.</li>
+  <li>The counter lives on the printer object, never at module level — <code>RESTART</code>
+      reuses the Python process.</li>
 </ul>
 
-<h2 id="lifecycle">Lifecycle &amp; dependencies</h2>
-<pre><code>config parse:
-  [vortac_grabber]    → register grabber gcode commands
-  [vortac_qgl_state]  → register FLAT/TILT (hooks attach at klippy:ready)
-  [mcu &lt;name&gt;]        → register tool MCU pin chip early
-  [include_with ...]  → take next order-based tool_index, inject remapped
-                        toolboard sections (incl. [vortac_tool &lt;name&gt;])
-  [vortac_manager]    → register VORTAC_LOAD/UNLOAD/STATUS/DOCK_SAVE_POS;
-                        defer rest to klippy:connect
-  [vortac_offset_cal &lt;name&gt;] → register the sensor endstop (QUERY_ENDSTOPS)
-                        and VORTAC_OFFSET_CAL / _SAVE_BABYSTEP
+<h3 id="include-with-renaming">Section renaming</h3>
+<p>Every named section gets the DISPLAY prefix <code>&lt;namespace&gt;&lt;tool_index&gt;</code>
+(<code>[neopixel logo_rgb]</code> → <code>[neopixel miniGrey1_logo_rgb]</code>), so
+<code>extruder1</code> and <code>miniGrey1_*</code> line up in Mainsail/Fluidd. Namespaces that
+already end in a digit (legacy <code>tool1</code>) stay as-is. Exceptions:</p>
+<ul>
+  <li><code>[mcu]</code> and <code>[vortac_tool]</code> keep the pure namespace;</li>
+  <li><code>[tmcXXXX …]</code> and <code>[verify_heater …]</code> follow their target's
+      rename;</li>
+  <li>for <code>tool_index ≥ 1</code>: <code>[extruder]</code> → <code>[extruder&lt;N&gt;]</code>,
+      <code>[fan]</code> → <code>[fan_generic &lt;prefix&gt;_fan]</code>;
+      <code>[adxl345]</code> → <code>[adxl345 &lt;prefix&gt;]</code> at any index;</li>
+  <li>bare singletons without a name part pass through unchanged.</li>
+</ul>
+<p>The prefix shifts with order-based renumbering. That is safe, because the renamed hardware
+sections never hold SAVE_CONFIG data; address them index-proof in macros via
+<code>{tool.display_name}_…</code>. Full table:
+<a href="configuration.html#pretty-names">Configuration → Pretty names</a>.</p>
 
-klippy:ready    → vortac_qgl_state hooks QGL.adjust_steppers + QUAD_GANTRY_LEVEL
-klippy:connect  → vortac_manager finds tools/grabber/qgl, validates identities,
-                  checks [probe] z_offset = 0, installs probe guard, offset
-                  guard and mesh-lookup hooks, registers T&lt;index&gt; commands
-                → vortac_offset_cal checks endstops and that probe and every
-                  nozzle can reach the sensor</code></pre>
+<h3 id="include-with-injection"><code>[vortac_tool TN]</code> injection</h3>
+<p>The template's <code>vortac_tool</code> placeholder becomes
+<code>[vortac_tool &lt;namespace&gt;]</code> — pure name, no index, because this section is the
+persistence anchor for SAVE_CONFIG'd dock positions. Auto-injected:</p>
+<ul>
+  <li><code>tool_index</code>, <code>mcu_name</code> (= namespace), <code>display_name</code>
+      (<code>&lt;namespace&gt;&lt;index&gt;</code>);</li>
+  <li><code>canbus_uuid</code> from the static <code>[mcu &lt;namespace&gt;]</code> section;</li>
+  <li><code>extruder_name</code> — the renamed <code>[extruder]</code>, if the template has
+      one.</li>
+</ul>
+<p>Template values and overrides win over the injection. <code>home_dock</code> is optional and
+can be pinned via <code>overrides:</code> (<code>vortac_tool TN.home_dock: dockX</code>). If the
+SAVE_CONFIG autosave block already created the section (persisted <code>params_*</code>), the
+injection <strong>merges</strong> into it, so calibration data is kept.</p>
+
+<h3 id="include-with-rewrite">Value rewrite, overrides and skips</h3>
+<ul>
+  <li><strong>Value rewrite:</strong> every <code>&lt;mcu_from&gt;:</code> pin token becomes
+      <code>&lt;namespace&gt;:</code>; a value that is exactly a renamed section
+      (<code>heater: extruder</code> → <code>heater: extruder1</code>) is fixed up. Multi-token
+      references need an override.</li>
+  <li><strong>Overrides:</strong> <code>&lt;orig section&gt;.&lt;key&gt;: &lt;value&gt;</code>,
+      one per line, using the <em>original</em> template section names (spaces allowed). Values
+      run through the same rewriter, so template-relative pins (<code>EBBCan: PA4</code>) work.
+      Keys missing from the template are added; an empty value removes the option. A JSON dict
+      (<code>{"section": {"key": "value"}}</code>, <code>null</code> removes) is accepted too and
+      is the format of the programmatic <code>overrides=</code> argument.</li>
+  <li><strong>Skips:</strong> without <code>skip_sections</code>, tools with
+      <code>tool_index ≥ 1</code> skip <code>resonance_tester</code>, <code>input_shaper</code>
+      and <code>shaketune</code> (Klipper singletons that cannot be renamed). A
+      <code>skip_sections</code> option <em>replaces</em> that default list. A skipped
+      <code>vortac_tool</code> section does not consume an index.</li>
+</ul>
+
+<h3 id="include-with-status-mirror">Status mirror (UI visibility)</h3>
+<p>Klipper freezes the raw config snapshot (<code>printer.configfile.config</code>) in
+<code>read_main_config()</code>, before extras run, so runtime-injected sections would be
+invisible to it. Mainsail, Fluidd and KlipperScreen derive their tool/heater/fan/LED lists (and
+KlipperScreen its <code>printer.extruders.count</code> menu gates) from exactly that dict. So
+every injected section is mirrored into <code>configfile.status_raw_config</code> with the same
+merge semantics. That attribute is not public Klipper API; if an update moves it, include_with
+logs a warning and everything still works — the UIs just stop listing the injected
+sections.</p>
+
+<h3 id="include-with-api">Programmatic API</h3>
+<p><code>include_with_remap(printer, parent_config, filepath, namespace, mcu_from=None,
+tool_index=0, overrides=None, skip_sections=None, template=None)</code> returns
+<code>{orig_section: renamed_section}</code>. The config-section class uses it; other extras or
+config generators can call it directly.</p>
+
+<!-- ================================================================== -->
+<h2 id="lifecycle">Lifecycle &amp; dependencies</h2>
+<pre><code>config load (in section order):
+  [angle …]                   must come before [vortac_grabber]
+  [vortac_grabber]            registers VORTAC_CALIBRATE / SET_ZERO / MOVE /
+                              SIMPLE_READ / MESURE / ENGAGE / DISENGAGE
+  [vortac_qgl_state]          registers VORTAC_GANTRY_FLAT / TILT, VORTAC_QGL_STATUS
+  [mcu &lt;name&gt;]                Klipper registers the tool MCU pin chip
+  [include_with &lt;ns&gt; &lt;file&gt;]  takes the next tool_index, injects and loads the
+                              remapped sections, incl. [vortac_tool &lt;ns&gt;]
+                              (which registers its sense pins as buttons)
+  [vortac_manager]            registers its VORTAC_* commands
+  [vortac_offset_cal &lt;name&gt;]  registers the sensor endstop (QUERY_ENDSTOPS);
+                              the first section registers VORTAC_OFFSET_CAL,
+                              _SAVE_BABYSTEP and _PIN_TOP
+
+klippy:mcu_identify → vortac_offset_cal attaches the kinematic steppers to its endstop
+klippy:connect      → vortac_manager finds tools / grabber / qgl_state, validates
+                      identities, checks [probe] z_offset = 0, installs probe guard,
+                      PROBE_CALIBRATE / Z_OFFSET_APPLY_* takeover, offset guard,
+                      mesh-lookup hooks and restart guard, registers T&lt;index&gt;
+                    → vortac_offset_cal checks manager, sensors, endstops and reach
+klippy:ready        → vortac_qgl_state wraps adjust_steppers + QUAD_GANTRY_LEVEL
+                    → vortac_manager: sense pull on, power watchdog, LED channel
+                      check, auto-detect after auto_detect_delay</code></pre>
 <p>Hard dependencies:</p>
 <ul>
+  <li><code>vortac_grabber</code> requires numpy and an <code>[angle …]</code> section declared
+      before it.</li>
   <li><code>vortac_manager</code> requires <code>[vortac_grabber]</code>.</li>
-  <li>Each active tool requires a static <code>[mcu &lt;name&gt;]</code> section before
+  <li>Each active tool requires a static <code>[mcu &lt;name&gt;]</code> section before its
       <code>[include_with]</code>.</li>
-  <li><code>vortac_qgl_state</code> requires <code>[quad_gantry_level]</code> to be defined.</li>
-  <li><code>vortac_offset_cal</code> requires <code>[vortac_manager]</code> and a fixed
-      <code>[probe]</code>.</li>
+  <li><code>vortac_qgl_state</code> requires <code>[quad_gantry_level]</code>.</li>
+  <li><code>vortac_offset_cal</code> requires <code>[vortac_manager]</code>; a Z sensor also a
+      fixed <code>[probe]</code>, an <code>xy</code> sensor a Z sensor.</li>
 </ul>
 
 <div class="page-nav" data-auto></div>

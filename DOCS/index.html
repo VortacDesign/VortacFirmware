@@ -35,7 +35,12 @@ and ARGB-based dock detection.</p>
   <a class="card" href="print-calibration.html">
     <span class="card-icon">📐</span>
     <span class="card-title">Print Calibration</span>
-    <span class="card-desc">QGL, bed mesh, Z reference, per-tool offsets, extruder and shaper work.</span>
+    <span class="card-desc">Probe reference, homing, QGL, bed mesh, extruder and input shaper.</span>
+  </a>
+  <a class="card" href="tool-offsets.html">
+    <span class="card-icon">📏</span>
+    <span class="card-title">Tool Offsets</span>
+    <span class="card-desc">Each tool's nozzle offset: measured on the Z and XY sensors, or by hand.</span>
   </a>
   <a class="card" href="first-print.html">
     <span class="card-icon">🖨️</span>
@@ -67,27 +72,41 @@ and ARGB-based dock detection.</p>
     <span class="card-title">Troubleshooting</span>
     <span class="card-desc">Symptoms, causes and fixes for the known failure modes.</span>
   </a>
+  <a class="card" href="development.html">
+    <span class="card-icon">🛠️</span>
+    <span class="card-title">Development</span>
+    <span class="card-desc">Edit-to-printer cycle, repo layout, conventions and Klipper learnings.</span>
+  </a>
 </div>
 
 <h2 id="what-is-this">What is this repository?</h2>
-<p>This is <strong>not a standalone application</strong>. The Python files under
-<code>klippy/extras/</code> are loaded into Klipper at runtime as
-<em>Klipper extras</em>, and the files under <code>configs/</code> are consumed by
-Klipper at printer startup. Everything runs on the printer's Raspberry Pi —
-there is no build step, no test suite, and nothing to compile.</p>
+<p>It is <strong>not a standalone application</strong>. It holds two things that run inside
+Klipper on the printer's Raspberry Pi:</p>
+<ul>
+  <li><strong>Klipper extras</strong> — the Python files in <code>klippy/extras/</code>.
+      Klipper imports them at startup.</li>
+  <li><strong>Configs</strong> — the files in <code>configs/vortac_configs/</code>. Klipper reads
+      them through your <code>printer.cfg</code>.</li>
+</ul>
+<p>There is no build step and no test suite. The primary branch is <code>development</code>,
+not <code>main</code>.</p>
 
-<p>The primary branch is <code>development</code>, not <code>main</code>.</p>
-
-<h2 id="the-machine">The machine in one paragraph</h2>
-<p>The Vortac is a CoreXY printer with a four-Z gantry and a row of tool docks.
-Each tool is a complete toolhead (extruder, hotend, fans, LEDs, accelerometer) driven by its
-own CAN-bus board. A single <strong>grabber</strong> mechanism on the carriage picks tools up
-and puts them back: a stepper rotates a hook, and an <strong>AS5047D magnetic angle sensor</strong>
-closes the loop so engage/disengage angles are hit reliably. Which tool sits in which dock is
-discovered electrically: each dock's ARGB LED green channel actively pulls the tool's
-<em>dock sense</em> pad low (blue mirrors green as a status LED, red powers the parked board) —
-strobing one dock's green channel at a time reveals the mapping, and outside of detection all
-docks keep it on so the sense logic stays valid.</p>
+<h2 id="the-machine">The machine in short</h2>
+<p>The Vortac is a CoreXY printer with a four-Z gantry and a row of tool docks at the top of
+the frame. Each tool is a complete toolhead (extruder, hotend, fans, LEDs, accelerometer) on its
+own CAN-bus board.</p>
+<p>One <strong>grabber</strong> on the carriage picks tools up and puts them back. A stepper
+turns its key, and an <strong>AS5047D magnetic angle sensor</strong> closes the loop, so the
+engage and disengage angles are hit reliably.</p>
+<p>Which tool sits in which dock is found electrically. Each dock has an ARGB LED whose three
+channels do three jobs:</p>
+<ul>
+  <li><strong>Green</strong> pulls the parked tool's <em>dock sense</em> pad low. Detection
+      turns one dock's green on at a time and watches which tool reacts. Outside of detection all
+      docks keep green on.</li>
+  <li><strong>Red</strong> switches the parked tool board's supply (inverted: red off = powered).</li>
+  <li><strong>Blue</strong> is a status LED.</li>
+</ul>
 
 <h2 id="architecture">Architecture at a glance</h2>
 
@@ -142,25 +161,24 @@ docks keep it on so the sense logic stays valid.</p>
 
 <ul>
   <li><strong><a href="modules.html#vortac-manager">vortac_manager</a></strong> — the coordinator.
-      Registers <code>T0</code>/<code>T1</code>/…, runs the tool-change sequence, owns dock
-      detection and the probe guard.</li>
-  <li><strong><a href="modules.html#vortac-grabber">vortac_grabber</a></strong> — hardware only:
-      reads the AS5047D over SPI, linearizes it through a calibrated lookup table, and drives the
+      Registers <code>T0</code>/<code>T1</code>/…, runs the tool change, and owns dock detection,
+      dock power, tool temperatures and the probe guard.</li>
+  <li><strong><a href="modules.html#vortac-grabber">vortac_grabber</a></strong> — hardware only.
+      Reads the AS5047D over SPI, linearizes it with a calibrated lookup table, and turns the
       grabber stepper in a closed loop.</li>
-  <li><strong><a href="modules.html#vortac-tool">vortac_tool</a></strong> — one logical
-      <code>[vortac_tool &lt;name&gt;]</code> section per tool (injected from the PCB template by
-      <code>include_with</code>): sense pins, nozzle offsets, saved dock positions,
-      activate/deactivate hooks.</li>
-  <li><strong><a href="modules.html#vortac-qgl-state">vortac_qgl_state</a></strong> — toggles the
-      four-Z gantry between <em>frame-flat</em> (dock geometry valid) and <em>bed-flat</em>
-      (print geometry valid) without re-probing — and with it the coordinate system: bed mesh
-      and gcode offset are parked frame-flat and handed back bed-flat, so the docks and the
-      print each have their own frame.</li>
-  <li><strong><a href="modules.html#include-with">include_with</a></strong> — instantiates one
-      shared toolboard PCB template N times under remapped MCU namespaces.</li>
-  <li><strong><a href="modules.html#vortac-offset-cal">vortac_offset_cal</a></strong> — optional:
-      measures every tool's Z offset against a fixed contact sensor (Sexbolt) and its XY offset
-      against a side-touch pin (Nudge).</li>
+  <li><strong><a href="modules.html#vortac-tool">vortac_tool</a></strong> — one
+      <code>[vortac_tool &lt;name&gt;]</code> section per tool, injected by
+      <code>include_with</code>. Holds the sense pins, nozzle offsets and saved dock
+      positions.</li>
+  <li><strong><a href="modules.html#vortac-qgl-state">vortac_qgl_state</a></strong> — switches the
+      gantry between <em>frame-flat</em> (for the docks) and <em>bed-flat</em> (for printing)
+      without re-probing. The bed mesh and gcode offset switch along, so docks and print each
+      keep their own coordinate system.</li>
+  <li><strong><a href="modules.html#include-with">include_with</a></strong> — loads one shared
+      toolboard template once per tool, under that tool's MCU name.</li>
+  <li><strong><a href="modules.html#vortac-offset-cal">vortac_offset_cal</a></strong> (optional) —
+      measures every tool's Z offset on a contact switch (Sexbolt) and its XY offset on a
+      side-touch pin (Nudge).</li>
 </ul>
 
 <h2 id="quick-start">Quick start</h2>
@@ -168,25 +186,33 @@ docks keep it on so the sense logic stays valid.</p>
 git clone https://github.com/VortacDesign/VortacFirmware.git ~/vortac
 cd ~/vortac &amp;&amp; sudo ./install.sh
 sudo systemctl restart klipper</code></pre>
-<p>Then continue with <a href="setup.html">Installation &amp; Setup</a> — configs, tools and
-calibration.</p>
+<p>Then work through the chapters in sidebar order:</p>
+<ol>
+  <li><a href="setup.html">Installation &amp; Setup</a> — printer.cfg, tools, first start.</li>
+  <li><a href="configuration.html">Configuration</a> — how tools are defined; adding a tool.</li>
+  <li><a href="calibration.html">Calibration</a> — grabber lookup table, zero, dock positions.</li>
+  <li><a href="print-calibration.html">Print Calibration</a> — probe reference, homing, QGL,
+      bed mesh, extruder, input shaper.</li>
+  <li><a href="tool-offsets.html">Tool Offsets</a> — each tool's nozzle offset.</li>
+  <li><a href="first-print.html">First Print</a> — dry run, PRINT_START, slicer.</li>
+</ol>
 
 <details class="fold">
-  <summary>Good to know: why editing here updates the printer</summary>
+  <summary>Good to know: why a <code>git pull</code> updates the printer</summary>
   <div class="fold-body">
     <p><code>install.sh</code> <em>symlinks</em> every plugin into Klipper's
     <code>klippy/extras/</code> and <em>bind-mounts</em> <code>configs/vortac_configs/</code> into
-    <code>~/printer_data/config/</code>. A systemd <code>.path</code> unit watches the git branch
-    ref, so every <code>git pull</code> re-runs the installer automatically. The only manual step
-    after pulling is <code>sudo systemctl restart klipper</code>.</p>
+    <code>~/printer_data/config/</code>. A systemd <code>.path</code> unit watches the checked-out
+    branch, so every <code>git pull</code> re-runs the installer. After pulling, only restart
+    Klipper: <code>sudo systemctl restart klipper</code>. Details:
+    <a href="setup.html#what-install-does">What the installer does</a>.</p>
   </div>
 </details>
 
 <div class="callout">
   <span class="callout-title">Keeping these docs current</span>
-  <p>This documentation lives in <code>DOCS/</code> and is maintained alongside the code:
-  whenever modules, configs or workflows change, the matching chapter is updated in the same
-  commit. If you spot a mismatch, the code and the READMEs are the ground truth.</p>
+  <p>These docs live in <code>DOCS/</code> and change in the same commit as the code they
+  describe. If you spot a mismatch, the code is the ground truth.</p>
 </div>
 
 <div class="page-nav" data-auto></div>

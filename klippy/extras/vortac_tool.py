@@ -159,7 +159,7 @@ class VortacTool:
                     f"longer supported. Offsets are now relative to the "
                     f"probe: rename to nozzle_offset_x/y/z and convert once "
                     f"(x + [probe] x_offset, y + [probe] y_offset, z - the "
-                    f"old [probe] z_offset). See DOCS/print-calibration.html"
+                    f"old [probe] z_offset). See DOCS/tool-offsets.html"
                     f"#migration.")
         def offset(axis):
             # No default for a usable tool -> Klipper reports it as missing.

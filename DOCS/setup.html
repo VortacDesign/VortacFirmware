@@ -12,13 +12,13 @@
 <main><div class="content">
 
 <h1>Installation &amp; Setup</h1>
-<p class="subtitle">Bringing up a Vortac toolchanger from scratch — from flashing a toolhead
-board to a running installation. Checkboxes are saved in your browser, so you can work through
-the list across sessions.</p>
+<p class="subtitle">From a freshly flashed toolhead board to a Klipper that starts cleanly.
+The checkboxes are saved in your browser, so you can work through the list across
+sessions.</p>
 
 <div class="checklist">
   <div class="checklist-head">
-    <h3>Bring-up checklist</h3>
+    <h3 id="bringup-checklist">Bring-up checklist</h3>
     <button class="reset" type="button">Reset checklist</button>
   </div>
   <label class="check"><input type="checkbox" data-ck="flash">
@@ -30,21 +30,23 @@ the list across sessions.</p>
     <span class="check-sub"><code>sudo ./install.sh</code> — symlinks, bind-mount, update watcher.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="printercfg">
-    <span class="check-text"><span class="check-title">Wire up printer.cfg</span>
-    <span class="check-sub">Include mainboard → grabber MCU → tools, in that order.</span></span>
+    <span class="check-text"><span class="check-title">Set up printer.cfg</span>
+    <span class="check-sub">Include mainboard → grabber MCU → tools → macros, in that order.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="toolscfg">
-    <span class="check-text"><span class="check-title">Create tools.cfg and per-tool files</span>
-    <span class="check-sub">Copy the <code>.example</code> templates, set CAN UUIDs.</span></span>
+    <span class="check-text"><span class="check-title">Create tools.cfg, the tool files and macros.cfg</span>
+    <span class="check-sub">Copy the <code>.example</code> templates, set CAN UUIDs and rough
+    nozzle offsets.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="restart">
     <span class="check-text"><span class="check-title">Restart Klipper without errors</span>
-    <span class="check-sub"><code>sudo systemctl restart klipper</code> — fix anything the manager complains about.</span></span>
+    <span class="check-sub"><code>sudo systemctl restart klipper</code> — fix whatever the manager names.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="calibrate">
-    <span class="check-text"><span class="check-title">Calibrate grabber &amp; docks</span>
-    <span class="check-sub">Continue in <a href="calibration.html">Calibration</a>, then
-    <a href="print-calibration.html">Print Calibration</a> (QGL, mesh, offsets) and
+    <span class="check-text"><span class="check-title">Calibrate</span>
+    <span class="check-sub"><a href="calibration.html">Calibration</a> (grabber, docks), then
+    <a href="print-calibration.html">Print Calibration</a>,
+    <a href="tool-offsets.html">Tool Offsets</a> and
     <a href="first-print.html">First Print</a>.</span></span>
   </label>
   <label class="check"><input type="checkbox" data-ck="test">
@@ -54,133 +56,163 @@ the list across sessions.</p>
 </div>
 
 <h2 id="flash">1 — Flash the toolhead board</h2>
-<p>Flash <strong>Katapult</strong> (bootloader) and <strong>Klipper</strong> onto the CAN toolhead
-board. Follow the excellent guide at
+<p>Flash <strong>Katapult</strong> (bootloader) and <strong>Klipper</strong> onto each CAN
+toolhead board. Follow the guide at
 <a href="https://canbus.esoterical.online/toolhead_flashing.html">canbus.esoterical.online</a>.</p>
-<p>After flashing, query the board's <strong>CAN bus UUID</strong> — you will need it for the
-tool config:</p>
+<p>Then read the board's <strong>CAN UUID</strong>. The tool file needs it:</p>
 <pre><code>~/klippy-env/bin/python ~/klipper/scripts/canbus_query.py can0</code></pre>
 
 <details class="fold">
-  <summary>Good to know: every board has a unique UUID</summary>
+  <summary>Good to know: every board has its own UUID</summary>
   <div class="fold-body">
-    <p>The UUID is burned into the MCU, not assigned by you. When you add a second tool with the
-    same PCB, only the tool name (the <code>[mcu &lt;name&gt;]</code> / <code>include_with</code>
-    namespace) and the UUID differ between the two tool config files — the entire rest of the
-    hardware definition comes from one shared template
+    <p>The UUID is fixed in the MCU; you don't assign it. Two tools with the same PCB differ only
+    in their name and their UUID. Everything else comes from one shared hardware template
     (see <a href="configuration.html#include-with">include_with</a>).</p>
   </div>
 </details>
 
 <h2 id="install">2 — Install VortacFirmware on the Pi</h2>
-<p>Clone the repository directly:</p>
+<p>Clone the repository:</p>
 <pre><code>git clone https://github.com/VortacDesign/VortacFirmware.git ~/vortac</code></pre>
-<p>…or let Moonraker manage updates by adding this to <code>moonraker.conf</code>
-(adjust path/branch if needed):</p>
+<p>Optional: let Moonraker manage updates. Add this to <code>moonraker.conf</code> (adjust path
+and branch if needed):</p>
 <pre><code>[update_manager vortac]
 type: git_repo
 path: ~/vortac
 origin: https://github.com/VortacDesign/VortacFirmware.git
 primary_branch: development
 managed_services: klipper</code></pre>
-<p>Then run the installer once, as root:</p>
+<p>Run the installer once, as root:</p>
 <pre><code>cd ~/vortac &amp;&amp; sudo ./install.sh</code></pre>
 
-<h3 id="what-install-does">What the installer actually does</h3>
+<h3 id="what-install-does">What the installer does</h3>
 <ol>
-  <li><strong>Symlinks</strong> every <code>*.py</code> from the repo's
-      <code>klippy/extras/</code> into Klipper's <code>klippy/extras/</code>
-      (top-level only; existing non-symlink files are skipped, never overwritten).</li>
-  <li>Sets up a <strong>systemd bind-mount + automount</strong> that exposes
-      <code>configs/vortac_configs/</code> at
-      <code>~/printer_data/config/vortac_configs/</code>.</li>
-  <li>Installs a <strong>systemd <code>.path</code> watcher</strong> on
-      <code>.git/refs/heads/&lt;branch&gt;</code> and <code>.git/packed-refs</code> —
-      every <code>git pull</code> re-runs <code>install.sh</code> automatically.</li>
+  <li><strong>Links the plugins.</strong> Every <code>*.py</code> in the repo's
+      <code>klippy/extras/</code> is symlinked into <code>~/klipper/klippy/extras/</code>
+      (override with <code>KLIPPER_DIR=</code>). Top level only. An existing file that is not a
+      symlink is skipped, never overwritten.</li>
+  <li><strong>Mounts the configs.</strong> A systemd bind-mount + automount exposes
+      <code>configs/vortac_configs/</code> at <code>~/printer_data/config/vortac_configs/</code>.</li>
+  <li><strong>Watches for updates.</strong> A systemd <code>.path</code> unit watches
+      <code>.git/refs/heads/&lt;branch&gt;</code> and <code>.git/packed-refs</code> for the branch
+      that is checked out (<code>development</code> on a detached HEAD). Every
+      <code>git pull</code> re-runs <code>install.sh</code>.</li>
+  <li><strong>KlipperScreen</strong> (only if installed in <code>~/KlipperScreen</code>): links
+      the Vortac panels and the menu icon. See <a href="klipperscreen.html#install">KlipperScreen</a>.</li>
+  <li><strong>Web UI</strong> (only if nginx is installed): serves the dock panel from
+      <code>web/</code> on port <code>7130</code> (override with <code>VORTAC_UI_PORT=</code>).
+      See <a href="web-ui.html#setup">Web UI</a>.</li>
 </ol>
-<p>So the installer is normally a <strong>one-time step</strong>. After any update:
+<p>So the installer is a <strong>one-time step</strong>. After every update just run
 <code>sudo systemctl restart klipper</code>.</p>
-<p><code>uninstall.sh</code> reverses everything (removes the systemd units, unmounts, deletes
-the symlinks).</p>
+<p><code>sudo ./uninstall.sh</code> reverses all of it. It leaves the repo and your config
+files untouched.</p>
 
 <div class="callout warn">
   <span class="callout-title">vortac_configs/ shows up empty?</span>
-  <p>Run <code>install.sh</code> manually once more, then clear your browser cache and reload the
-  web interface — Mainsail/Fluidd caches the file tree. See
+  <p>Run <code>install.sh</code> once more, then clear the browser cache and reload the web
+  interface — Mainsail/Fluidd caches the file tree. See
   <a href="troubleshooting.html#empty-configs">Troubleshooting</a>.</p>
 </div>
 
-<h2 id="printer-cfg">3 — Wire up printer.cfg</h2>
-<p>Include the Vortac configs from your <code>printer.cfg</code> <strong>in this order</strong>
-(boot order matters — each tool file must declare its <code>[mcu &lt;name&gt;]</code> before the
-template include runs):</p>
+<h2 id="printer-cfg">3 — Set up printer.cfg</h2>
+<p>Start from the template <code>configs/printer.example.cfg</code>. Copy it to
+<code>~/printer_data/config/printer.cfg</code>. It includes the Vortac configs
+<strong>in this order</strong>:</p>
 <pre><code>[include vortac_configs/mcu/octopus.cfg]   # mainboard: XY, Z×4, bed, dock LEDs, [printer]
 [include vortac_configs/mcu/vortac.cfg]    # grabber MCU + [vortac_grabber] + [vortac_qgl_state]
-[include vortac_configs/tools.cfg]         # per-tool includes + [vortac_manager]</code></pre>
-<p>A ready-made template is in the repo: <code>configs/printer.example.cfg</code>.
-Pick the mainboard include that matches your hardware from <code>vortac_configs/mcu/</code>
-(currently <code>octopus.cfg</code>; <code>kraken.cfg</code> is a placeholder) and verify
-stepper/fan/LED pins against your wiring.</p>
+[include vortac_configs/tools.cfg]         # per-tool includes + [vortac_manager]
+[include vortac_configs/macros.cfg]        # PRINT_START / PRINT_END / CANCEL_PRINT
+[include mainsail.cfg]                     # Mainsail client macros</code></pre>
+<ul>
+  <li><strong>Order matters.</strong> Each tool file declares its <code>[mcu &lt;name&gt;]</code>
+      before its template is loaded, and the macros need the tools.</li>
+  <li><strong>Mainboard:</strong> <code>octopus.cfg</code> is the active one.
+      <code>kraken.cfg</code> is a placeholder for a future board. Check stepper, fan and LED
+      pins against your wiring.</li>
+  <li><strong>mainsail.cfg</strong> ships with MainsailOS. Missing? See
+      <a href="troubleshooting.html#mainsail-cfg">Troubleshooting</a>.</li>
+</ul>
 
 <details class="fold">
   <summary>Good to know: the <code>.example</code> pattern</summary>
   <div class="fold-body">
-    <p>The repo only ships <code>*.example.cfg</code> templates for user-specific files. The real
-    files (<code>printer.cfg</code>, <code>tools.cfg</code>, every <code>tools/*.cfg</code>) are
-    <strong>gitignored</strong> — they contain your CAN UUIDs, dock positions and offsets. Copy
-    <code>&lt;name&gt;.example.cfg</code> → <code>&lt;name&gt;.cfg</code> and edit. Klipper never
-    reads <code>.example</code> files; it only loads what <code>printer.cfg</code> pulls in via
-    <code>[include]</code>. General hardware configs (everything under <code>mcu/</code>) stay
-    tracked as-is.</p>
+    <p>The repo ships only <code>*.example.cfg</code> templates for user-specific files. The real
+    files are <strong>gitignored</strong>: <code>printer.cfg</code>, <code>tools.cfg</code>,
+    <code>macros.cfg</code> and every <code>tools/*.cfg</code>. They hold your CAN UUIDs and
+    settings. Copy <code>&lt;name&gt;.example.cfg</code> → <code>&lt;name&gt;.cfg</code> and
+    edit the copy. Klipper never reads <code>.example</code> files. The hardware configs under
+    <code>mcu/</code> stay tracked as they are.</p>
   </div>
 </details>
 
-<h2 id="tools-cfg">4 — Set up tools.cfg and the tool files</h2>
-<p><code>vortac_configs/tools.cfg</code> is the tool registry: it includes one file per tool and
-configures <code>[vortac_manager]</code>. Start from the templates:</p>
+<h2 id="tools-cfg">4 — Create tools.cfg, the tool files and macros.cfg</h2>
+<p>Copy the templates:</p>
 <pre><code>cd ~/printer_data/config/vortac_configs
 cp tools.example.cfg tools.cfg
-cp tools/tool0.example.cfg tools/myTool.cfg   # any name — it is NOT the tool number</code></pre>
-<p>In the tool file, set the board's <code>canbus_uuid</code> (from step 1). The tool's
-<strong>number is its include position</strong> in <code>tools.cfg</code> (first include
-= <code>T0</code>); its <strong>name</strong> is the <code>[mcu &lt;name&gt;]</code> /
-<code>include_with</code> namespace. The tool's <strong>dock is established at runtime</strong>
-by <code>VORTAC_DETECT</code>, and dock positions are calibrated at runtime and persisted via
-<code>SAVE_CONFIG</code> — nothing to write by hand. The full walk-through for the file contents
-— and for adding more tools — is in
+cp tools/tool0.example.cfg tools/myTool.cfg   # any name — it is NOT the tool number
+cp macros.example.cfg macros.cfg</code></pre>
+<p>Then edit them:</p>
+<ul>
+  <li><strong><code>tools.cfg</code></strong> — the tool registry. Include one file per tool and
+      set <code>dock_count</code> under <code>[vortac_manager]</code>.</li>
+  <li><strong><code>tools/myTool.cfg</code></strong> — set the board's <code>canbus_uuid</code>
+      (step 1) and rough <code>nozzle_offset_x/y/z</code> from CAD. Klipper refuses to start
+      without the offsets.</li>
+  <li><strong><code>macros.cfg</code></strong> — works as shipped. Its settings live in
+      <code>_VORTAC_PRINT_VARS</code>; see <a href="first-print.html#macros">First Print</a>.</li>
+</ul>
+<p>Three rules link a tool's files together:</p>
+<ul>
+  <li><strong>Number = include position</strong> in <code>tools.cfg</code>. The first include is
+      <code>T0</code>.</li>
+  <li><strong>Name = the <code>[mcu &lt;name&gt;]</code> / <code>include_with</code>
+      namespace.</strong></li>
+  <li><strong>Dock = found at runtime</strong> by <code>VORTAC_DETECT</code>. Dock positions are
+      calibrated later and saved with <code>SAVE_CONFIG</code>. Nothing to write by hand.</li>
+</ul>
+<p>The full walk-through, and how to add more tools, is in
 <a href="configuration.html#adding-a-tool">Configuration → Adding a tool</a>.</p>
 <p>Restart Klipper after config changes:</p>
 <pre><code>sudo systemctl restart klipper</code></pre>
 
 <div class="callout tip">
   <span class="callout-title">The manager checks your work</span>
-  <p>On startup, <code>vortac_manager</code> refuses to start — with a clear message — if two
-  tools share a <code>tool_index</code>, <code>mcu_name</code>, <code>canbus_uuid</code> or sense
-  pin, if the tool indices are not contiguous 0..N-1, or if a tool's <code>mcu_name</code> has no
-  matching <code>[mcu …]</code> section. Fix exactly what it names.</p>
+  <p>At startup <code>vortac_manager</code> refuses to start, with a clear message, if:</p>
+  <ul>
+    <li>two tools share a <code>tool_index</code>, <code>mcu_name</code>,
+        <code>canbus_uuid</code>, <code>dock_sense_pin</code> or <code>grab_sense_pin</code>,</li>
+    <li>the tool indices are not 0..N-1 without gaps,</li>
+    <li>a tool's <code>mcu_name</code> has no matching <code>[mcu …]</code> section,</li>
+    <li><code>[probe] z_offset</code> is not 0.</li>
+  </ul>
+  <p>Fix exactly what it names.</p>
 </div>
 
 <h2 id="first-tests">5 — First tests</h2>
-<p>After <a href="calibration.html">calibration</a>, verify the setup layer by layer:</p>
+<p>After <a href="calibration.html">calibration</a>, test layer by layer.</p>
 
-<h3>Grabber only (no tool attached)</h3>
+<h3 id="test-grabber">Grabber only (no tool attached)</h3>
 <pre><code>VORTAC_SIMPLE_READ        ; sensor sanity check — raw and true angle
 VORTAC_ENGAGE             ; move to engage_pos (default 130)
 VORTAC_DISENGAGE          ; move to disengage_pos (default 0)</code></pre>
-<p>Both are closed-loop moves and should converge within tolerance (default ±2°) in 1–2 moves —
-the console reports e.g. <code>Reached 130.02° … in 1 move(s)</code>.</p>
+<p>Both are closed-loop moves. They should land within <code>move_tol</code> (default ±2°) in
+1–2 moves. The console reports e.g. <code>Reached 130.02° (target 130.00°, tol 2.0) in 1 move(s)</code>.
+Missing the tolerance is an error.</p>
 
-<h3>Sense pins and dock detection (tools parked in their docks)</h3>
+<h3 id="test-detection">Sense pins and dock detection (tools parked)</h3>
 <pre><code>VORTAC_SENSE_STATUS       ; raw dock/grab sense pin states per tool
-VORTAC_DETECT             ; strobe-based dock occupancy + grabbed tool
+VORTAC_DETECT             ; strobe the docks: occupancy + grabbed tool
 VORTAC_STATUS             ; current tool, dock map, QGL state</code></pre>
-<p><code>VORTAC_DETECT</code> also <strong>establishes the dock map</strong> tool changes rely
-on — run it before the first tool change (e.g. in <code>PRINT_START</code>).</p>
+<p><code>VORTAC_DETECT</code> builds the dock map that tool changes rely on. It already runs by
+itself a few seconds after every Klipper start (<code>auto_detect</code>, on by default), and
+<code>PRINT_START</code> re-runs it when the map is not valid. Running it by hand is for
+testing.</p>
 
-<h3>First manual tool change (after dock positions are calibrated)</h3>
-<pre><code>VORTAC_LOAD TOOL=T0       ; fetch T0 from its dock (TOOL= also takes the name: TOOL=miniGrey)
+<h3 id="test-tool-change">First manual tool change (dock positions calibrated)</h3>
+<pre><code>VORTAC_LOAD TOOL=T0       ; fetch T0 (TOOL= also takes the name: TOOL=myTool)
 VORTAC_UNLOAD             ; park it back
-T0                        ; full tool-change command</code></pre>
+T0                        ; full tool change</code></pre>
 
 <div class="page-nav" data-auto></div>
 </div></main>

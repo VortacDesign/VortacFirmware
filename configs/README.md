@@ -5,8 +5,8 @@ bind-mounted into `~/printer_data/config/vortac_configs/` by `install.sh` and
 reload after `git pull` + `systemctl restart klipper`.
 
 **User-specific configs follow the `.example` pattern:** the repo only ships
-`*.example.cfg` templates; the real files (`printer.cfg`, `tools.cfg`, every
-`tools/*.cfg`) are gitignored. Copy `<name>.example.cfg` to `<name>.cfg` and
+`*.example.cfg` templates; the real files (`printer.cfg`, `tools.cfg`,
+`macros.cfg`, every `tools/*.cfg`) are gitignored. Copy `<name>.example.cfg` to `<name>.cfg` and
 edit — Klipper never reads `.example` files, it only loads what `printer.cfg`
 pulls in via `[include]`. General hardware configs (everything under `mcu/`)
 stay tracked as-is.
@@ -27,6 +27,7 @@ configs/
     │   └── tool0.example.cfg    template: static [mcu <name>] + PCB-template
     │                            include (real tools/*.cfg gitignored)
     ├── tools.example.cfg        template: per-tool includes + [vortac_manager]
+    │                            + optional [vortac_offset_cal] sensors
     │                            (real tools.cfg gitignored)
     └── macros.example.cfg       template: PRINT_START / PRINT_END / CANCEL_PRINT
                                  for OrcaSlicer (real macros.cfg gitignored)
@@ -38,6 +39,7 @@ configs/
 [include vortac_configs/mcu/octopus.cfg]   # mainboard
 [include vortac_configs/mcu/vortac.cfg]    # grabber MCU + qgl_state
 [include vortac_configs/tools.cfg]         # tools + manager
+[include vortac_configs/macros.cfg]        # PRINT_START / PRINT_END / CANCEL_PRINT
 ```
 
 ## Tool naming & numbering — the conventions
@@ -67,17 +69,17 @@ survives in
 section (loaded as `available: False`) until the tool returns.
 
 The `[vortac_tool]` section itself is injected from the PCB template's
-`[vortac_tool TN]` placeholder; `tool_index`, `mcu_name`, `canbus_uuid` (from
-the static `[mcu]` section) and `extruder_name` (the renamed extruder) are
-auto-filled. The manager runs `ACTIVATE_EXTRUDER` with `extruder_name` on
+`[vortac_tool TN]` placeholder; `tool_index`, `mcu_name`, `display_name`,
+`canbus_uuid` (from the static `[mcu]` section) and `extruder_name` (the
+renamed extruder) are auto-filled. The manager runs `ACTIVATE_EXTRUDER` with `extruder_name` on
 every tool change.
 
 ## Adding a tool — the checklist
 
 1. **Get the board's CAN UUID** (every board has a unique one):
    `~/klipper/scripts/canbus_query.py can0`
-2. **Copy a tool file**: `cp tools/miniStealth_grey.cfg tools/myTool.cfg`
-   (or start from `tools/tool0.example.cfg`).
+2. **Copy a tool file**: `cp tools/tool0.example.cfg tools/myTool.cfg`
+   (or copy one of your existing tool files).
 3. **Rename the namespace**: `[mcu myTool]` + `[include_with myTool …]` —
    those two headers are the only places the name appears.
 4. **Set the new `canbus_uuid`** under `[mcu myTool]`.
@@ -87,15 +89,16 @@ every tool change.
 6. **Add `[include tools/myTool.cfg]` to `tools.cfg`** — its position in the
    include list is its tool number. Make sure `dock_count` covers the dock.
 7. **Restart Klipper**. `vortac_manager` refuses to start (with a clear
-   message) on duplicated `mcu_name`/`canbus_uuid`/sense pins,
+   message) on duplicated `tool_index`/`mcu_name`/`canbus_uuid`/sense pins,
    non-contiguous tool indices, or an `mcu_name` without a matching
    `[mcu …]` section — fix what it names.
 8. **Verify**: `VORTAC_STATUS` lists both tools; `VORTAC_DETECT DEBUG=1`
    shows each tool flip only on its own dock's strobe (detection also
    establishes the dock map used by tool changes).
 9. **Calibrate the dock position** (next section), then `SAVE_CONFIG`.
-10. **Measure its Z offset**: `VORTAC_OFFSET_CAL TOOL=myTool SAVE=1`, then
-    `SAVE_CONFIG` (see `DOCS/print-calibration.html#offset-cal`).
+10. **Measure its offsets**: `VORTAC_OFFSET_CAL TOOL=myTool SAVE=1`, then
+    `SAVE_CONFIG` — Z on the Z sensor, plus XY if an XY sensor is configured
+    (see `DOCS/tool-offsets.html#offset-cal`).
 
 Why the `[mcu <name>]` section stays in the tool file: Klipper registers MCU
 pin chips before extras like `include_with` run — it cannot be injected.
@@ -152,8 +155,10 @@ MCU shutdown).
 
 ## Where the old `tool_doc_load`/`unload` jinja blocks went
 
-- **XYZ approach/depart** is hardcoded in `vortac_manager.py`
-  (constants `DOCK_Y_SAFE`, `DOCK_Z_CLEARANCE`, feedrates at the top).
+- **XYZ approach/depart** lives in `vortac_manager.py`; geometry and
+  feedrates are `[vortac_manager]` options (`dock_y_safe`,
+  `dock_z_clearance`, `retreat_drop`, `dock_*_feedrate`, ... — see
+  `tools.example.cfg`).
 - **Per-tool warm-up / cool-down** → `tool_activate_gcode` /
   `tool_deactivate_gcode` on `[vortac_tool <name>]` (set via include_with
   overrides: `vortac_tool TN.tool_activate_gcode: …`).
@@ -163,7 +168,8 @@ MCU shutdown).
 - **Per-tool offsets** → `nozzle_offset_x/y/z` on `[vortac_tool <name>]`
   (nozzle relative to the probe); the manager applies
   `nozzle_offset − [probe] x/y_offset` via `SET_GCODE_OFFSET` on every tool
-  change and moves the bed mesh lookup along. `VORTAC_OFFSET_CAL` measures Z against a fixed sensor.
+  change and moves the bed mesh lookup along. `VORTAC_OFFSET_CAL` measures Z
+  (Sexbolt) and XY (Nudge) against fixed sensors.
 
 ## Homing, QGL & probing — the gantry workflow
 
@@ -183,15 +189,20 @@ The 4-Z gantry has two valid states (tracked by `[vortac_qgl_state]`):
 - **Tool changes handle FLAT/TILT automatically**: the manager flattens the
   gantry for the dock motion and re-tilts afterwards — no re-probing needed.
 
-Typical print start (no tool held yet):
+Print start (`PRINT_START` in `macros.example.cfg`; `VORTAC_DETECT` also runs
+automatically a few seconds after every Klipper start, `auto_detect`):
 
 ```
-G28                  # top-home -> flat
-QUAD_GANTRY_LEVEL    # no tool! -> tilted
-BED_MESH_CALIBRATE   # still no tool
-VORTAC_DETECT        # establish the dock map (required before first change)
-T0                   # manager: FLAT -> fetch -> TILT, applies offsets
-# print
+G28                      # only if not homed (top-home -> flat)
+_VORTAC_ENSURE_EMPTY     # park a held tool
+SET_GCODE_OFFSET X=0 Y=0 Z=0
+VORTAC_DETECT            # only if the dock map is not valid
+M190                     # bed temperature (+ optional soak)
+QUAD_GANTRY_LEVEL        # no tool! -> tilted
+BED_MESH_CALIBRATE       # still no tool
+VORTAC_OFFSET_CAL ...    # used tools, cold (only with offset sensors)
+T0                       # manager: FLAT -> fetch -> TILT, offsets, heat
+# prime line, print
 ```
 
 If Z was re-homed mid-session while a tool is held: `VORTAC_UNLOAD`, then
@@ -216,8 +227,8 @@ SAVE_CONFIG
 and fails if the selected dock has no detected tool. `VORTAC_DOCK_CAL_SAVE`
 refuses if the gantry is `tilted` (dock geometry only valid frame-flat) or no
 dock/tool was selected. The saved Z is the hooked/engage height. Tool loading
-uses that saved Z directly, then lifts by `DOCK_Z_CLEARANCE`; unloading
-approaches at saved Z + `DOCK_Z_CLEARANCE`, drops to saved Z, then disengages.
+uses that saved Z directly, then lifts by `dock_z_clearance`; unloading
+approaches at saved Z + `dock_z_clearance`, drops to saved Z, then disengages.
 
 Manual fallback:
 
@@ -246,6 +257,9 @@ SAVE_CONFIG
 | `VORTAC_SENSE_STATUS` | manager | raw cached dock/grab sense pin states per tool |
 | `VORTAC_SENSE_MONITOR [DURATION=s]` | manager | poll sense states live, report transitions |
 | `VORTAC_DOCK_STROBE DOCK=dockN VALUE=0..1` | manager | manually set one dock strobe channel (debug) |
+| `VORTAC_DOCK_POWER [DOCK=dockN VALUE=0\|1 ONLY=1 FORCE=1]` | manager | report or override the dock supply |
+| `VORTAC_STATUS_LED [MODE=sense\|power\|detected]` | manager | report or switch what the dock status LED shows |
+| `VORTAC_SET_TOOL_TEMP TOOL=<name>\|Tn TEMP=<C>` | manager | record a tool's print temperature (`TEMP=0` forgets it; PRINT_START uses it) |
 | `VORTAC_OFFSET_CAL [TOOL=<name>[,<name>...]\|ALL] [AXES=z\|xy\|xyz] [SAVE=1] [END_TOOL=<name>]` | offset_cal | measure tool offsets on the offset sensors — Z (Sexbolt) and/or XY (Nudge), one pickup per tool (cold, homed, QGL, empty carriage when printing — PRINT_START runs it for the tools in `USED=`); `SAVE=1` applies them, then `SAVE_CONFIG`; `END_TOOL` keeps that tool on the carriage, cold, until its `T<n>` |
 | `VORTAC_OFFSET_CAL_PIN_TOP` | offset_cal | XY sensor setup: prints its `position` Z while a held, Z-measured nozzle just triggers the pin |
 | `VORTAC_OFFSET_CAL_SAVE_BABYSTEP` | offset_cal | fold the held (measured) tool's first-layer babystep into K and every measured tool's Z offset (run during the print) |

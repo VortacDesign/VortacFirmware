@@ -56,7 +56,8 @@ cd ~/vortac && sudo ./install.sh
 The installer symlinks the Klipper plugins into `klippy/extras/`, mounts the
 config files into `~/printer_data/config/vortac_configs/`, and sets up a
 systemd path trigger that re-runs itself on every `git pull` — so this is
-normally a one-time step.
+normally a one-time step. If KlipperScreen or nginx are installed, it also
+links the Vortac KlipperScreen panel and serves the web UI on port 7130.
 
 > **Note:** If `vortac_configs/` shows up empty in your config folder, run
 > `install.sh` manually once more, then clear your browser cache and reload
@@ -64,12 +65,14 @@ normally a one-time step.
 
 ## 3. Adapt the configs to your setup
 
-Include the Vortac configs from your `printer.cfg` in this order:
+Include the Vortac configs from your `printer.cfg` in this order (template:
+`configs/printer.example.cfg`):
 
 ```ini
 [include vortac_configs/mcu/octopus.cfg]   # mainboard
 [include vortac_configs/mcu/vortac.cfg]    # grabber MCU + [vortac_grabber] + [vortac_qgl_state]
 [include vortac_configs/tools.cfg]         # tools + [vortac_manager]
+[include vortac_configs/macros.cfg]        # PRINT_START / PRINT_END (copy of macros.example.cfg)
 ```
 
 ### 3.1 Pick the right mainboard
@@ -94,9 +97,12 @@ include ORDER in `tools.cfg` (first include is T0); the tool's NAME is the
 3. Set the board's `canbus_uuid` (from step 1) — docks are established at
    runtime by `VORTAC_DETECT` (optional manual fallback:
    `overrides:` → `vortac_tool TN.home_dock: dock<N>`)
-4. Add `[include tools/<yourToolName>.cfg]` to `tools.cfg` — its position in
+4. Set rough nozzle offsets (`vortac_tool TN.nozzle_offset_x/y/z` in
+   `overrides:`, probe minus nozzle from CAD) — Klipper refuses to start
+   without them
+5. Add `[include tools/<yourToolName>.cfg]` to `tools.cfg` — its position in
    the include list is its tool number
-5. Dock positions are calibrated later at runtime and persisted via
+6. Dock positions are calibrated later at runtime and persisted via
    `SAVE_CONFIG` (they survive commenting the tool out)
 
 See [configs/README.md](configs/README.md) for details on the `include_with`

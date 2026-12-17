@@ -12,8 +12,8 @@
 <main><div class="content">
 
 <h1>G-code Reference</h1>
-<p class="subtitle">Every command the Vortac extras register. Type in the filter box to narrow
-the overview table down.</p>
+<p class="subtitle">Every command the Vortac extras register, the Klipper commands they change,
+and the example print macros. Type in the filter box to narrow the overview table down.</p>
 
 <h2 id="overview">Command overview</h2>
 <input class="filterbox" data-target="cmd-table" type="search"
@@ -22,45 +22,169 @@ the overview table down.</p>
 <table id="cmd-table">
 <thead><tr><th>Command</th><th>Module</th><th>Purpose</th></tr></thead>
 <tbody>
-<tr><td class="cmd"><code>T0</code>, <code>T1</code>, …</td><td>manager</td><td>full tool change (registered dynamically from each available tool's <code>tool_index</code>); re-selecting the held tool moves nothing and just re-syncs the active extruder</td></tr>
-<tr><td class="cmd"><code>VORTAC_STATUS</code></td><td>manager</td><td>report current tool, dock map, dock power, status-LED mode, QGL state, bed mesh lookup offset (tools listed as <code>&lt;name&gt; (T&lt;index&gt;)</code>)</td></tr>
-<tr><td class="cmd"><code>VORTAC_DETECT</code></td><td>manager</td><td>strobe the dock sense pull and update the dock map; a detected held tool also becomes Klipper's active extruder</td></tr>
-<tr><td class="cmd"><code>VORTAC_SELECT_DOCK DOCK=dockN</code></td><td>manager</td><td>detect/select a dock and its tool for calibration</td></tr>
-<tr><td class="cmd"><code>VORTAC_DOCK_CAL_STATUS</code></td><td>manager</td><td>report selected calibration dock/tool</td></tr>
-<tr><td class="cmd"><code>VORTAC_DOCK_CAL_SAVE</code></td><td>manager</td><td>save current hooked/engage XYZ for the selected dock/tool</td></tr>
-<tr><td class="cmd"><code>VORTAC_LOAD TOOL=&lt;name&gt;|Tn</code></td><td>manager</td><td>fetch a tool from its dock</td></tr>
+<tr><td class="cmd"><code>T0</code>, <code>T1</code>, …</td><td>manager</td><td>full tool change (<a href="#tool-change">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_LOAD TOOL=&lt;tool&gt;</code></td><td>manager</td><td>fetch a tool with an empty carriage; refuses while a tool is held</td></tr>
 <tr><td class="cmd"><code>VORTAC_UNLOAD</code></td><td>manager</td><td>park the held tool at its dock</td></tr>
-<tr><td class="cmd"><code>VORTAC_SET_CURRENT_TOOL TOOL=&lt;name&gt;|Tn</code></td><td>manager</td><td>set logical current tool without movement (also activates its extruder)</td></tr>
-<tr><td class="cmd"><code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code></td><td>manager</td><td>clear logical current tool</td></tr>
-<tr><td class="cmd"><code>VORTAC_DOCK_SAVE_POS TOOL=&lt;name&gt;|Tn DOCK=dockN</code></td><td>manager</td><td>save current hooked/engage XYZ as tool's position for the dock (requires gantry flat)</td></tr>
-<tr><td class="cmd"><code>VORTAC_SET_TOOL_TEMP TOOL=&lt;name&gt;|Tn TEMP=&lt;c&gt;</code></td><td>manager</td><td>record what a tool prints at, without touching its heater — what it heats to when it is picked up. <code>TEMP=0</code> forgets it. Used by <code>PRINT_START</code> to seed the slicer's per-tool temperatures</td></tr>
-<tr><td class="cmd"><code>VORTAC_OFFSET_CAL [TOOL=&lt;name&gt;[,&lt;name&gt;…]|ALL] [AXES=z|xy|xyz] [SAVE=1] [END_TOOL=&lt;name&gt;]</code></td><td>offset_cal</td><td>measure tool offsets on the offset sensors: the held tool by default, the listed tools (<code>TOOL=a,b</code>), or every tool (<code>ALL</code>). Every axis a sensor is configured for, or the ones in <code>AXES=</code>. Z: P with the empty carriage, then N per tool; XY: the pin centre from four side touches. One cold pickup per tool. Reports old/new offsets and deltas (plus P, N and the XY contact width); <code>SAVE=1</code> applies them (then <code>SAVE_CONFIG</code>). Refuses while printing with a tool held (<code>PRINT_START</code> runs it with an empty carriage, see <a href="print-calibration.html#offset-cal-print-start">Before every print</a>), unhomed, without QGL or with a measured tool heating / above 50&nbsp;°C. Restores the carriage it started with; with <code>END_TOOL=</code> it measures that tool last and keeps it on the carriage &mdash; picked up cold for the measurement, its <code>T&lt;n&gt;</code> then heats, primes and activates it without moving (after an error it only lifts to <code>safe_z</code>). See <a href="print-calibration.html#offset-cal">Measuring Z</a> / <a href="print-calibration.html#offset-cal-xy">XY with the sensor</a></td></tr>
-<tr><td class="cmd"><code>VORTAC_OFFSET_CAL_PIN_TOP</code></td><td>offset_cal</td><td>setup helper for an <code>axes: xy</code> sensor: with a held, Z-measured tool whose nozzle just triggers the pin from above, prints the <code>position</code> Z to enter (toolhead Z minus (the tool's Z offset minus K)). See <a href="print-calibration.html#offset-cal-xy-setup">XY sensor setup</a></td></tr>
-<tr><td class="cmd"><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code></td><td>offset_cal</td><td>fold the held tool's live Z babystep (limit &plusmn;1&nbsp;mm, &plusmn;2.5&nbsp;mm while K is untuned) into the Z sensor's <code>trigger_compensation</code> (K) and every measured tool's Z offset (the held tool must be measured). Run it during the print, with the tuned tool held; then <code>SAVE_CONFIG</code>. <code>Z_OFFSET_APPLY_PROBE</code> / <code>Z_OFFSET_APPLY_ENDSTOP</code> (the UI's "save Z offset" button) are redirected here. See <a href="print-calibration.html#offset-cal-steps">First measurement and K</a></td></tr>
-<tr><td class="cmd"><code>VORTAC_SENSE_STATUS</code></td><td>manager</td><td>raw cached dock/grab sense pin states per tool</td></tr>
-<tr><td class="cmd"><code>VORTAC_SENSE_MONITOR [DURATION=s]</code></td><td>manager</td><td>poll sense states live, report transitions</td></tr>
-<tr><td class="cmd"><code>VORTAC_DOCK_STROBE DOCK=dockN VALUE=0..1</code></td><td>manager</td><td>manually set one dock's sense pull (debug)</td></tr>
-<tr><td class="cmd"><code>VORTAC_DOCK_POWER</code></td><td>manager</td><td>report the supply state of every dock</td></tr>
-<tr><td class="cmd"><code>VORTAC_DOCK_POWER DOCK=dockN VALUE=0|1 [ONLY=1] [FORCE=1]</code></td><td>manager</td><td>override one dock's supply; <code>ONLY=1</code> sets every other dock the opposite way (UUID isolation), <code>FORCE=1</code> is required to de-energize a dock that holds a tool <em>or whose occupancy is not trustworthy</em> (no detection yet, or an unresolved dock) &mdash; cutting a parked board's supply drops it off the CAN bus and shuts klippy down</td></tr>
+<tr><td class="cmd"><code>VORTAC_SET_CURRENT_TOOL TOOL=&lt;tool&gt;</code></td><td>manager</td><td>declare the held tool without moving; also activates its extruder and applies its offsets</td></tr>
+<tr><td class="cmd"><code>VORTAC_SET_CURRENT_TOOL CLEAR=1</code></td><td>manager</td><td>forget the held tool without moving</td></tr>
+<tr><td class="cmd"><code>VORTAC_SET_TOOL_TEMP TOOL=&lt;tool&gt; TEMP=&lt;°C&gt;</code></td><td>manager</td><td>record what a tool heats to on pickup, without touching its heater; <code>TEMP=0</code> forgets it</td></tr>
+<tr><td class="cmd"><code>VORTAC_STATUS</code></td><td>manager</td><td>report held tool, tools, dock map, detection state, dock power, status LED, calibration selection, QGL state, mesh lookup, tool temperatures and live change hooks</td></tr>
+<tr><td class="cmd"><code>VORTAC_DETECT [DEBUG=1]</code></td><td>manager</td><td>strobe the docks and rebuild the dock map (<a href="#detect">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_SENSE_STATUS</code></td><td>manager</td><td>cached dock/grab sense pin states per tool, plus each dock's sense pull</td></tr>
+<tr><td class="cmd"><code>VORTAC_SENSE_MONITOR [DURATION=s] [INTERVAL=s]</code></td><td>manager</td><td>poll the sense states live and report every transition</td></tr>
+<tr><td class="cmd"><code>VORTAC_DOCK_STROBE DOCK=dockN VALUE=0..1</code></td><td>manager</td><td>set one dock's sense pull by hand (debug)</td></tr>
+<tr><td class="cmd"><code>VORTAC_DOCK_POWER</code></td><td>manager</td><td>report every dock's supply state</td></tr>
+<tr><td class="cmd"><code>VORTAC_DOCK_POWER DOCK=dockN VALUE=0|1 [ONLY=1] [FORCE=1]</code></td><td>manager</td><td>override one dock's supply (<a href="#dock-power">details</a>)</td></tr>
+<tr><td class="cmd"><code>_VORTAC_DOCK_POWER_SYNC</code></td><td>manager</td><td>internal, run by the dock power watchdog: re-assert the supply channel against the policy; safe to run by hand</td></tr>
 <tr><td class="cmd"><code>VORTAC_STATUS_LED [MODE=sense|power|detected]</code></td><td>manager</td><td>report or switch what the dock status LED shows (runtime only; <code>argb_status_mode</code> is the persistent setting)</td></tr>
-<tr><td class="cmd"><code>_VORTAC_DOCK_POWER_SYNC</code></td><td>manager</td><td>internal (used by the dock power watchdog): re-assert the supply channel against the policy; safe to run manually</td></tr>
-<tr><td class="cmd"><code>VORTAC_GANTRY_FLAT</code> / <code>VORTAC_GANTRY_TILT</code> <code>[SPEED=]</code></td><td>qgl_state</td><td>toggle gantry between frame-flat and bed-flat &mdash; and with it the coordinate system: FLAT suspends the bed mesh and parks the gcode offset (dock frame), TILT hands both back on top of whatever is live (print frame). See <a href="modules.html#vortac-qgl-state">vortac_qgl_state</a></td></tr>
-<tr><td class="cmd"><code>VORTAC_QGL_STATUS</code></td><td>qgl_state</td><td>report gantry state, stored QGL deltas, the active frame, the parked gcode offset and whether a mesh is suspended</td></tr>
-<tr><td class="cmd"><code>VORTAC_CALIBRATE [DIR=cw|ccw|both]</code></td><td>grabber</td><td>populate the AS5047D LUT (default: both directions, reports backlash)</td></tr>
+<tr><td class="cmd"><code>VORTAC_SELECT_DOCK DOCK=dockN [DETECT=0]</code></td><td>manager</td><td>select a dock and the tool detected in it for dock calibration (<a href="#dock-cal">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_DOCK_CAL_STATUS</code></td><td>manager</td><td>report the selected calibration dock/tool and the detection map</td></tr>
+<tr><td class="cmd"><code>VORTAC_DOCK_CAL_SAVE</code></td><td>manager</td><td>save the current position as the selected tool's hooked/engage XYZ at the selected dock</td></tr>
+<tr><td class="cmd"><code>VORTAC_DOCK_SAVE_POS DOCK=dockN [TOOL=&lt;tool&gt;]</code></td><td>manager</td><td>same without a selection; <code>TOOL=</code> defaults to the held tool</td></tr>
+<tr><td class="cmd"><code>VORTAC_OFFSET_CAL [TOOL=…] [AXES=…] [SAVE=1] [END_TOOL=…]</code></td><td>offset_cal</td><td>measure tool offsets on the offset sensors (<a href="#offset-cal">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code></td><td>offset_cal</td><td>fold the live Z babystep into K and every measured tool's Z offset (<a href="#offset-cal-babystep">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_OFFSET_CAL_PIN_TOP</code></td><td>offset_cal</td><td>setup helper: print the <code>position</code> Z for an <code>axes: xy</code> sensor (<a href="#offset-cal-pin-top">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_GANTRY_FLAT [SPEED=]</code></td><td>qgl_state</td><td>gantry frame-flat and into the dock coordinate system: bed mesh suspended, gcode offset parked</td></tr>
+<tr><td class="cmd"><code>VORTAC_GANTRY_TILT [SPEED=]</code></td><td>qgl_state</td><td>gantry bed-flat and back to the print coordinate system: mesh and parked offset handed back on top of what is live</td></tr>
+<tr><td class="cmd"><code>VORTAC_QGL_STATUS</code></td><td>qgl_state</td><td>report gantry state, stored QGL deltas, active frame, parked gcode offset and whether a mesh is suspended</td></tr>
+<tr><td class="cmd"><code>VORTAC_CALIBRATE [DIR=cw|ccw|both]</code></td><td>grabber</td><td>build the AS5047D lookup table (<a href="#calibrate">parameters</a>)</td></tr>
 <tr><td class="cmd"><code>VORTAC_SET_ZERO</code></td><td>grabber</td><td>store the current LUT-corrected angle as zero offset</td></tr>
-<tr><td class="cmd"><code>VORTAC_MOVE TARGET=deg [MODE=…]</code></td><td>grabber</td><td>closed-loop move to an absolute true angle</td></tr>
-<tr><td class="cmd"><code>VORTAC_ENGAGE [ANGLE=deg] [CHECK=0|1]</code></td><td>grabber</td><td>closed-loop move to <code>engage_pos</code> (or ANGLE); errors if not reached</td></tr>
+<tr><td class="cmd"><code>VORTAC_MOVE TARGET=deg [MODE=…]</code></td><td>grabber</td><td>closed-loop move to an absolute true angle (<a href="#move">parameters</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_ENGAGE [ANGLE=deg] [CHECK=0|1]</code></td><td>grabber</td><td>closed-loop move to <code>engage_pos</code> (or <code>ANGLE</code>); errors if not reached</td></tr>
 <tr><td class="cmd"><code>VORTAC_DISENGAGE [CHECK=0|1]</code></td><td>grabber</td><td>closed-loop move to <code>disengage_pos</code>; errors if not reached</td></tr>
-<tr><td class="cmd"><code>VORTAC_SIMPLE_READ</code></td><td>grabber</td><td>print raw and true angle once</td></tr>
-<tr><td class="cmd"><code>VORTAC_MESURE [SAMPLES=n]</code></td><td>grabber</td><td>diagnostic LUT sweep dump for plotting</td></tr>
+<tr><td class="cmd"><code>VORTAC_SIMPLE_READ</code></td><td>grabber</td><td>print the raw and true angle once</td></tr>
+<tr><td class="cmd"><code>VORTAC_MESURE [SAMPLES=n] [SPEED=]</code></td><td>grabber</td><td>diagnostic LUT sweep, printed for plotting</td></tr>
 </tbody>
 </table>
 </div>
+<p>The gantry commands are explained in
+<a href="modules.html#vortac-qgl-state">vortac_qgl_state</a>; <code>SPEED</code> defaults to
+<code>flatten_speed</code> (5&nbsp;mm/s).</p>
+
+<h2 id="manager-notes">Tool manager commands</h2>
+
+<h3 id="tool-arg">Naming a tool</h3>
+<p>Every <code>TOOL=</code> parameter accepts the tool name (case-insensitive, e.g.
+<code>miniGrey</code>), <code>T&lt;n&gt;</code> or a bare index. <code>TOOL=miniGrey</code> and
+<code>TOOL=T1</code> both work.</p>
+
+<h3 id="tool-change">Tool change: <code>T&lt;n&gt;</code></h3>
+<ul>
+  <li>One command per available tool, numbered by its <code>tool_index</code> — the include order
+      in <code>tools.cfg</code>.</li>
+  <li>Does the whole change: park the held tool, fetch the new one, back to the print frame,
+      apply its offsets, bring it to temperature.</li>
+  <li>Asking for the tool already on the carriage moves nothing. It re-syncs the active extruder
+      and catches up offsets a failed change left out.</li>
+  <li>On a tool that was picked up cold (after <code>VORTAC_OFFSET_CAL … END_TOOL=</code>, or a
+      change that failed before its last steps) it completes the pickup in place: heat, prime,
+      activate hook. If that fails, run <code>T&lt;n&gt;</code> again.</li>
+</ul>
+
+<h3 id="detect">Dock map: <code>VORTAC_DETECT</code></h3>
+<p>Tool changes rely on the dock map this command builds. With <code>auto_detect: True</code>
+(the default) it runs by itself a few seconds after every start; <code>PRINT_START</code> repeats
+it only when the map is not valid.</p>
+<ul>
+  <li>Docked tools come from the strobe map. A grabbed tool gets the first free dock with
+      calibrated positions for it.</li>
+  <li>A tool is parked back where it came from: detection map → fetch origin → optional
+      <code>home_dock</code>.</li>
+  <li>A detected held tool also becomes Klipper's active extruder.</li>
+  <li><code>DEBUG=1</code> adds per-strobe output — useful when bringing up a new tool.</li>
+</ul>
+
+<h3 id="dock-power">Dock supply: <code>VORTAC_DOCK_POWER</code></h3>
+<p>Only works with dock power management enabled (<code>dock_power_mode</code>, see
+<a href="modules.html#dock-power">Dock power</a>). Without parameters it reports.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Parameter</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>DOCK=dockN VALUE=1</code></td><td>energize that dock — always allowed</td></tr>
+<tr><td><code>DOCK=dockN VALUE=0</code></td><td>cut that dock's supply</td></tr>
+<tr><td><code>ONLY=1</code></td><td>set every other dock the opposite way (isolates one board for UUID queries or flashing)</td></tr>
+<tr><td><code>FORCE=1</code></td><td>required to cut a dock that holds a tool or whose occupancy is not trustworthy (no detection yet, or unresolved)</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout danger">
+  <span class="callout-title">Cutting a parked board shuts klippy down</span>
+  <p>The board drops off the CAN bus. That is the point of <code>FORCE=1</code> for bus
+  debugging — never do it by accident. Overrides are dropped by the next
+  <code>VORTAC_DETECT</code>, and every dock is re-energized before a <code>RESTART</code>.</p>
+</div>
+
+<h3 id="dock-cal">Dock calibration</h3>
+<ul>
+  <li><code>VORTAC_SELECT_DOCK</code> runs a detection first and fails if the dock holds no
+      detected tool. <code>DETECT=0</code> reuses the current map (needs a valid detection).</li>
+  <li><code>VORTAC_DOCK_CAL_SAVE</code> and <code>VORTAC_DOCK_SAVE_POS</code> refuse unless the
+      gantry is frame-flat (<code>VORTAC_GANTRY_FLAT</code>). <code>VORTAC_DOCK_CAL_SAVE</code>
+      also needs a selection from <code>VORTAC_SELECT_DOCK</code>.</li>
+  <li>Both stage the values; <code>SAVE_CONFIG</code> writes them. Workflow:
+      <a href="calibration.html#dock-positions">Calibration → Dock positions</a>.</li>
+</ul>
+
+<h3 id="sense-debug">Sense debugging</h3>
+<ul>
+  <li><code>VORTAC_SENSE_MONITOR</code>: <code>DURATION</code> defaults to 10&nbsp;s,
+      <code>INTERVAL</code> to <code>dock_strobe_time</code> (0.1&nbsp;s). Other gcode waits while
+      it runs, so change the states by hand (lift or wiggle the tool).</li>
+  <li><code>VORTAC_SENSE_STATUS</code> warns when a dock's sense pull is off —
+      <code>dock_sense</code> is only valid while it is on.</li>
+</ul>
+
+<h2 id="offset-cal">Tool offset commands</h2>
+<p>How the measurement works and how to set the sensors up is in
+<a href="tool-offsets.html#model">Tool Offsets</a>. This is the command reference.</p>
+
+<h3 id="offset-cal-params"><code>VORTAC_OFFSET_CAL</code> parameters</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>TOOL</code></td><td>held tool</td><td>a tool, a list (<code>TOOL=a,b</code>) or <code>ALL</code>; each tool is picked up once, cold</td></tr>
+<tr><td><code>AXES</code></td><td>all configured</td><td><code>z</code>, <code>xy</code> or <code>xyz</code>. Z: P with the empty carriage, then N per tool. XY: pin centre from four side touches</td></tr>
+<tr><td><code>SAVE</code></td><td>0</td><td><code>1</code> applies the results; <code>SAVE_CONFIG</code> stores them</td></tr>
+<tr><td><code>END_TOOL</code></td><td>—</td><td>one of the measured tools: measured last and kept on the carriage, cold. Its <code>T&lt;n&gt;</code> then heats, primes and activates it without moving</td></tr>
+</tbody>
+</table>
+</div>
+<p>It reports old and new offsets with deltas, plus P, N and the XY contact width. Without
+<code>END_TOOL</code> it restores the carriage it started with. After an error it only lifts
+clear of the sensor.</p>
+<p>It refuses when:</p>
+<ul>
+  <li>a print is running with a tool held — <code>PRINT_START</code> runs it with an empty
+      carriage (<a href="tool-offsets.html#offset-cal-print-start">Before every print</a>);</li>
+  <li>a measured tool is heating or above 50&nbsp;°C;</li>
+  <li>the axes are not homed, or no <code>QUAD_GANTRY_LEVEL</code> ran since;</li>
+  <li>an XY-only run hits a tool without a measured Z offset (<code>axes: xy</code> sensor).</li>
+</ul>
+<p>All messages: <a href="tool-offsets.html#offset-cal-trouble">sensor troubleshooting</a>.</p>
+
+<h3 id="offset-cal-babystep"><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code></h3>
+<p>Run it during the print, holding the tool you tuned the first layer with, then
+<code>SAVE_CONFIG</code>. It moves the live Z babystep into the Z sensor's
+<code>trigger_compensation</code> (K) and into every measured tool's Z offset.</p>
+<ul>
+  <li>The held tool needs a measured Z offset, in the print frame with its offsets applied.</li>
+  <li>Limit: &plusmn;1&nbsp;mm, &plusmn;2.5&nbsp;mm while K is untuned.</li>
+  <li>The UIs' "save Z offset" button runs it too (<a href="#klipper-changes">below</a>).</li>
+</ul>
+<p>Background: <a href="tool-offsets.html#offset-cal-steps">First measurement and K</a>.</p>
+
+<h3 id="offset-cal-pin-top"><code>VORTAC_OFFSET_CAL_PIN_TOP</code></h3>
+<p>Setup helper for an <code>axes: xy</code> sensor. Hold a tool whose Z offset was measured,
+lower its nozzle until it just triggers the pin from above, then run it. It prints the
+<code>position</code> Z to enter: toolhead Z minus (the tool's Z offset minus K). See
+<a href="tool-offsets.html#offset-cal-xy-setup">XY sensor setup</a>.</p>
 
 <h2 id="grabber-params">Grabber command parameters</h2>
 
-<h3 id="calibrate"><code>VORTAC_CALIBRATE</code></h3>
-<p>Builds and stores the LUT — run <code>SAVE_CONFIG</code> after. Full workflow in
+<h3 id="calibrate">Build the LUT: <code>VORTAC_CALIBRATE</code></h3>
+<p>Builds and stages the LUT — run <code>SAVE_CONFIG</code> after. Workflow:
 <a href="calibration.html#lut">Calibration</a>.</p>
 <div class="table-wrap">
 <table>
@@ -78,17 +202,17 @@ the overview table down.</p>
 </table>
 </div>
 
-<h3 id="move"><code>VORTAC_MOVE</code></h3>
-<p>Closed-loop move to an absolute true angle. <code>cw</code> means increasing true angle.</p>
+<h3 id="move">Closed-loop move: <code>VORTAC_MOVE</code></h3>
+<p>Moves to an absolute true angle. <code>cw</code> means increasing true angle.</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>TARGET</code></td><td>0.0</td><td>target true angle (deg)</td></tr>
 <tr><td><code>MODE</code></td><td>shortest</td><td><code>shortest</code>, <code>cw</code>, or <code>ccw</code></td></tr>
-<tr><td><code>SPEED</code></td><td>config <code>speed</code></td><td>move speed (deg/s)</td></tr>
-<tr><td><code>TOL</code></td><td>config <code>move_tol</code> (2.0)</td><td>acceptance tolerance (deg, shortest-distance)</td></tr>
-<tr><td><code>BACKOFF</code></td><td>0.5·TOL</td><td>cw/ccw only: minimum stop-short distance per pass (clamped &lt; TOL)</td></tr>
+<tr><td><code>SPEED</code></td><td>config <code>speed</code> (50)</td><td>move speed (deg/s)</td></tr>
+<tr><td><code>TOL</code></td><td>config <code>move_tol</code> (2.0)</td><td>acceptance tolerance (deg, shortest distance)</td></tr>
+<tr><td><code>BACKOFF</code></td><td>0.5·TOL</td><td>cw/ccw only: minimum stop-short distance per pass (capped at 0.8·TOL)</td></tr>
 <tr><td><code>GUARD_FRAC</code></td><td>0.05</td><td>cw/ccw only: stop short by this fraction of the remaining distance</td></tr>
 <tr><td><code>MAX_ITERS</code></td><td>10</td><td>maximum measure/move passes</td></tr>
 <tr><td><code>READS</code></td><td>2</td><td>sensor reads per measurement (circular median)</td></tr>
@@ -98,25 +222,24 @@ the overview table down.</p>
 </table>
 </div>
 
-<h3 id="engage"><code>VORTAC_ENGAGE</code> / <code>VORTAC_DISENGAGE</code></h3>
-<p>Closed-loop move to <code>engage_pos</code> (or an explicit <code>ANGLE=&lt;deg&gt;</code>) /
-<code>disengage_pos</code>, using the configured <code>engage_mode</code> /
-<code>disengage_mode</code> as the direction constraint. Equivalent to
-<code>VORTAC_MOVE TARGET=&lt;pos&gt;</code> with that mode.</p>
-<p>Both <strong>fail loudly</strong>: not landing within <code>move_tol</code> raises an error
-instead of reporting the angle it ended up at. That is what makes the tool change safe — the
-manager calls <code>disengage()</code> before every dock entry and <code>engage()</code> before
-every lift and does not have to re-check the angle itself. <code>CHECK=0</code> downgrades the
-error to a report for manual work on the grabber.</p>
+<h3 id="engage">Engage and disengage: <code>VORTAC_ENGAGE</code> / <code>VORTAC_DISENGAGE</code></h3>
+<p>Same as <code>VORTAC_MOVE</code> to <code>engage_pos</code> (or <code>ANGLE=</code>) /
+<code>disengage_pos</code>, with <code>engage_mode</code> / <code>disengage_mode</code> as the
+direction and <code>move_tol</code> as the tolerance.</p>
+<p>Both <strong>fail loudly</strong>: missing the target raises an error instead of reporting
+the angle reached. That keeps the tool change safe — the manager disengages before every dock
+entry and engages before every lift without re-checking the angle. <code>CHECK=0</code> turns
+the error into a report for manual work on the grabber.</p>
 
-<h3 id="set-zero"><code>VORTAC_SET_ZERO</code></h3>
+<h3 id="set-zero">Zero offset: <code>VORTAC_SET_ZERO</code></h3>
 <p>Stores the current LUT-corrected angle as <code>zero_pos_offset</code> — run
-<code>SAVE_CONFIG</code> after. Approach the reference position in the operating direction if
-you use cw/ccw modes.</p>
+<code>SAVE_CONFIG</code> after. With cw/ccw modes, approach the reference in the operating
+direction.</p>
 
-<h3 id="mesure"><code>VORTAC_MESURE</code></h3>
-<p>Diagnostic sweep over one revolution; prints <code>rawPairs</code> / <code>lutPairs</code> /
-<code>finalPairs</code> for <code>dev_scripts/plotData.py</code>.</p>
+<h3 id="mesure">Diagnostic sweep: <code>VORTAC_MESURE</code></h3>
+<p>Sweeps one revolution and prints <code>rawPairs</code> / <code>lutPairs</code> /
+<code>finalPairs</code> for <code>dev_scripts/plotData.py</code>. How to read them:
+<a href="calibration.html#mesure">Calibration</a>.</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead>
@@ -127,29 +250,39 @@ you use cw/ccw modes.</p>
 </table>
 </div>
 
-<h2 id="manager-notes">Manager command notes</h2>
-<ul>
-  <li><code>TOOL=</code> parameters of <code>VORTAC_LOAD</code>,
-      <code>VORTAC_SET_CURRENT_TOOL</code> and <code>VORTAC_DOCK_SAVE_POS</code> accept the tool
-      name (case-insensitive, e.g. <code>miniGrey</code>), <code>T&lt;n&gt;</code>, or a bare
-      index — <code>TOOL=miniGrey</code> and <code>TOOL=T1</code> both work.</li>
-  <li>The <code>T&lt;n&gt;</code> commands are registered from each tool's
-      <code>tool_index</code>, which comes from the include order in <code>tools.cfg</code> —
-      tool ids are names like <code>miniGrey</code>; dashboards show the display prefix
-      <code>&lt;name&gt;&lt;index&gt;</code> (<code>miniGrey1_logo_rgb</code>, …).</li>
-  <li><code>VORTAC_DETECT</code> <strong>establishes the dock map tool changes rely on</strong> —
-      run it before the first tool change (e.g. in <code>PRINT_START</code>). Docked tools come
-      from the strobe map; a grabbed tool is assigned the first free dock with calibrated
-      positions for it. A tool is parked back at the dock it was fetched from (resolution chain:
-      detection map → fetch origin → optional <code>home_dock</code>). It accepts
-      <code>DEBUG=1</code> for verbose per-strobe output — useful when bringing up a new
-      tool.</li>
-  <li><code>VORTAC_DOCK_CAL_SAVE</code> refuses while the gantry is <code>tilted</code> or when
-      no dock/tool was selected via <code>VORTAC_SELECT_DOCK</code>.</li>
-  <li>All probe-based commands (<code>QUAD_GANTRY_LEVEL</code>, <code>BED_MESH_CALIBRATE</code>,
-      <code>PROBE*</code>) are guarded by the manager and refuse while a tool is held — run
-      <code>VORTAC_UNLOAD</code> first.</li>
-</ul>
+<h2 id="klipper-changes">Klipper commands the extras change</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Command</th><th>What changes</th></tr></thead>
+<tbody>
+<tr><td><code>QUAD_GANTRY_LEVEL</code>, <code>BED_MESH_CALIBRATE</code>, <code>PROBE</code>, <code>PROBE_ACCURACY</code>, …</td><td>refused while a tool is held or a <code>grab_sense</code> pin reads grabbed — the nozzle would hit the bed before the probe triggers (<a href="modules.html#probe-guard">probe guard</a>). Park with <code>VORTAC_UNLOAD</code> first</td></tr>
+<tr><td><code>PROBE_CALIBRATE</code></td><td>disabled: the probe <code>z_offset</code> must stay 0. Tool Z offsets come from <code>VORTAC_OFFSET_CAL</code></td></tr>
+<tr><td><code>Z_OFFSET_APPLY_PROBE</code>, <code>Z_OFFSET_APPLY_ENDSTOP</code></td><td>run <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (the UIs' "save Z offset" button)</td></tr>
+<tr><td><code>SET_GCODE_OFFSET</code>, <code>RESTORE_GCODE_STATE</code></td><td>refused if Z would drop more than 1&nbsp;mm below the held tool's Z offset (2.5&nbsp;mm while K is untuned) — <a href="modules.html#offset-guard">offset guard</a>. Afterwards the bed mesh lookup follows the XY offset (<a href="modules.html#mesh-lookup">mesh lookup</a>)</td></tr>
+<tr><td><code>QUAD_GANTRY_LEVEL</code></td><td>tracked by <code>vortac_qgl_state</code>: a run from frame-flat starts with clean deltas, and it always ends in the print frame</td></tr>
+<tr><td><code>RESTART</code>, <code>FIRMWARE_RESTART</code></td><td>with dock power enabled: energize every dock first, so no tool board is dark at the next start</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="macros">Print macros</h2>
+<p><code>configs/vortac_configs/macros.example.cfg</code> ships these. They are examples you copy
+and adapt; how they work and how to wire them into OrcaSlicer is in
+<a href="first-print.html#macros">First Print → macros</a>.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Macro</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>PRINT_START BED= HOTEND= TOOL= TEMPS= USED= [MESH=] [SOAK=]</code></td><td>toolchanger-safe print start: G28 (if needed) → empty carriage → dock map (if needed) → QGL → bed mesh → <code>VORTAC_OFFSET_CAL</code> for the used tools → <code>T&lt;n&gt;</code> → prime line. <code>MESH=calibrate</code> (default), a profile name, or <code>none</code></td></tr>
+<tr><td><code>PRINT_END</code></td><td>retract, hotends off, park the tool, clear offset and mesh — always ends with an empty carriage</td></tr>
+<tr><td><code>CANCEL_PRINT</code></td><td>runs <code>PRINT_END</code> first, so a cancelled print also leaves the carriage empty</td></tr>
+<tr><td><code>_VORTAC_PRINT_VARS</code></td><td>the tunables (<code>always_home</code>, <code>always_detect</code>, <code>offset_cal</code>, soak, prime line, end park) — edit these, not the macros</td></tr>
+<tr><td><code>_VORTAC_ENSURE_EMPTY</code></td><td>park whatever is held (homes first if needed)</td></tr>
+<tr><td><code>_VORTAC_ALL_NOZZLES TEMP=</code> / <code>_VORTAC_ALL_NOZZLES_OFF</code></td><td>same target on every tool's hotend</td></tr>
+<tr><td><code>_VORTAC_PRIME_LINE TOOL=</code></td><td>one prime line, offset in Y per tool index</td></tr>
+</tbody>
+</table>
+</div>
 
 <div class="page-nav" data-auto></div>
 </div></main>
