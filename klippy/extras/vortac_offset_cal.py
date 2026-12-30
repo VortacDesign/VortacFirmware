@@ -16,7 +16,7 @@
 # K (trigger_compensation) absorbs the different trigger travel of probe and
 # sensor (and any height difference between the probe's and the nozzle's
 # touch point) plus the first-layer preference. It is set once by folding a
-# tuned babystep (VORTAC_OFFSET_CAL_SAVE_BABYSTEP) and lives in the
+# tuned live_z (VORTAC_OFFSET_CAL_SAVE_LIVE_Z) and lives in the
 # SAVE_CONFIG block only — written into an included config file, SAVE_CONFIG
 # would refuse the conflict. Until then K = INITIAL_COMPENSATION, a
 # deliberately high start.
@@ -28,12 +28,16 @@
 # midpoint of a chord lies on the centre line, so X comes out exact even with
 # the Y guess off, and opposite touches cancel trigger force and deflection.)
 #   nozzle XY offset = C - position XY
+# A pin at the rear end of the Y travel leaves no room to touch it from +Y.
+# With y_touch: front that touch is skipped and Y follows from the other three
+# (see _centre_from_front). Trigger force and deflection no longer cancel in
+# Y, but they are the same for every tool.
 # An error in position XY shifts every tool alike: the tools still agree with
 # each other, only probe-to-nozzle is off, which only moves the mesh lookup.
 # The touch height is the pin top minus approach_depth. An xy sensor needs a
 # Z sensor and leaves the top to the config: position Z is the pin top minus
 # a nozzle's N - P on the Z sensor (VORTAC_OFFSET_CAL_PIN_TOP reports it), so
-# pin top = position Z + (Z offset - K) — K-free, a babystep fold does not
+# pin top = position Z + (Z offset - K) — K-free, a live_z fold does not
 # move it. An xyz sensor touches the top, which is its Z measurement. The
 # depth only moves the contact up or down the nozzle cone, the same on both
 # sides, so the centre does not depend on it.
@@ -57,7 +61,7 @@ from . import homing
 # Above this nozzle temperature a measurement is not "cold" (ooze, thermal
 # growth); the nozzle should also be clean.
 MAX_COLD_TEMP = 50.0
-# A babystep worth folding is a first-layer tweak. Anything bigger means the
+# A live_z worth folding is a first-layer tweak. Anything bigger means the
 # live offset is not what it seems (e.g. zeroed for dock motion).
 OFFSET_FOLD_LIMIT = 1.0
 # K until the first fold is saved. A nozzle measured on a switch reads too
@@ -65,7 +69,7 @@ OFFSET_FOLD_LIMIT = 1.0
 # thermal growth, so the untuned first layer starts high, never in the bed.
 INITIAL_COMPENSATION = 2.0
 # Fold limit (and vortac_manager's offset guard margin) while K is untuned:
-# the first babystep may have to come down the whole initial margin.
+# the first live_z may have to come down the whole initial margin.
 UNTUNED_OFFSET_LIMIT = 2.5
 # A guarded descent that ends further than this above its target was
 # stopped by the sensor.
@@ -127,6 +131,10 @@ class VortacOffsetCal:
             # Nozzle tip this far below the pin top for the side touches.
             self.approach_depth = config.getfloat(
                 'approach_depth', 1.0, above=0.)
+            # front: never go behind the pin (+Y), for a pin at the rear end
+            # of the Y travel.
+            self.y_front_only = config.getchoice(
+                'y_touch', {'both': False, 'front': True}, default='both')
 
         ppins = self.printer.lookup_object('pins')
         self.mcu_endstop = ppins.setup_pin('endstop', config.get('pin'))
@@ -149,11 +157,11 @@ class VortacOffsetCal:
                 'VORTAC_OFFSET_CAL', self.cmd_VORTAC_OFFSET_CAL,
                 desc="Measure tool offsets on the offset sensors "
                      "[TOOL=<name>[,<name>...]|ALL] [AXES=z|xy|xyz] "
-                     "[SAVE=1] [END_TOOL=<name>]")
+                     "[WRITE_CFG=1] [END_TOOL=<name>]")
             gcode.register_command(
-                'VORTAC_OFFSET_CAL_SAVE_BABYSTEP',
-                self.cmd_VORTAC_OFFSET_CAL_SAVE_BABYSTEP,
-                desc="Fold the live Z babystep into the Z sensor's "
+                'VORTAC_OFFSET_CAL_SAVE_LIVE_Z',
+                self.cmd_VORTAC_OFFSET_CAL_SAVE_LIVE_Z,
+                desc="Fold live_z into the Z sensor's "
                      "trigger_compensation and every tool's Z offset")
             gcode.register_command(
                 'VORTAC_OFFSET_CAL_PIN_TOP',
@@ -214,12 +222,17 @@ class VortacOffsetCal:
                 raise self.printer.config_error(
                     f"[{self.name}] the {label} endstop is not usable for "
                     f"probing (missing, or no steppers attached)")
-        self._check_reach()
+        # Fail at startup, not halfway through a measurement.
+        problems = self._reach_problems()
+        if problems:
+            raise self.printer.config_error(
+                f"[{self.name}] cannot reach the sensor: "
+                + "; ".join(problems))
 
-    def _check_reach(self):
-        """Fail at startup, not halfway through a measurement: every point
-        the probe and the nozzles go to must be inside the axis limits, and
-        safe_z must clear every tool's search window."""
+    def _reach_problems(self):
+        """Every point the probe and the nozzles go to must be inside the
+        axis limits, and safe_z must clear every tool's search window.
+        Returns what is not, with the offsets currently in use."""
         toolhead = self.printer.lookup_object('toolhead')
         status = toolhead.get_status(
             self.printer.get_reactor().monotonic())
@@ -228,7 +241,10 @@ class VortacOffsetCal:
 
         def reach(label, px, py):
             if not (lo[0] <= px <= hi[0] and lo[1] <= py <= hi[1]):
-                problems.append(f"{label} at X={px:.1f} Y={py:.1f}")
+                problems.append(
+                    f"{label} at X={px:.2f} Y={py:.2f} is outside the travel "
+                    f"(X {lo[0]:.1f} to {hi[0]:.1f}, Y {lo[1]:.1f} to "
+                    f"{hi[1]:.1f})")
 
         if self.measures_z:
             reach("probe", *self.probe_position)
@@ -242,8 +258,10 @@ class VortacOffsetCal:
             top = self._expected_n(self.position[2], tool)
             if self.measures_xy:
                 d = self.approach_distance
-                for px, py in ((x - d, y), (x + d, y),
-                               (x, y - d), (x, y + d)):
+                starts = [(x - d, y), (x + d, y), (x, y - d)]
+                if not self.y_front_only:
+                    starts.append((x, y + d))
+                for px, py in starts:
                     reach(tool.tool_id, px, py)
                 if top - self.approach_depth < lo[2]:
                     problems.append(
@@ -256,10 +274,7 @@ class VortacOffsetCal:
                     f"Z={top + self.search_range:.1f}, above safe_z")
         if self.safe_z > hi[2]:
             problems.append(f"safe_z {self.safe_z:.1f} above axis maximum")
-        if problems:
-            raise self.printer.config_error(
-                f"[{self.name}] cannot reach the sensor: "
-                + "; ".join(problems))
+        return problems
 
     # --------------------------------------------------------------------
     # Commands (registered on the first sensor, run across all of them)
@@ -270,7 +285,7 @@ class VortacOffsetCal:
         z_s, xy_s = self._run_sensors(gcmd)
         tools = self._resolve_tools(gcmd)
         end_tool = self._resolve_end_tool(gcmd, tools)
-        save = gcmd.get_int('SAVE', 0, minval=0, maxval=1)
+        write_cfg = gcmd.get_int('WRITE_CFG', 0, minval=0, maxval=1)
         self._check_ready(gcmd, tools)
         if xy_s is not None and not xy_s.measures_z and z_s is None:
             # The touch height comes from the measured Z offset.
@@ -326,9 +341,9 @@ class VortacOffsetCal:
                     r['xy'], r['width'] = xy_s.measure_xy(gcmd, tool, top)
                 active = None
                 results.append((tool, r))
-            # Report (and save) before restoring the carriage: a failing
+            # Report (and apply) before restoring the carriage: a failing
             # tool change must not throw the measurements away.
-            self._report(gcmd, z_s, xy_s, p, results, save)
+            self._apply_and_report(gcmd, z_s, xy_s, p, results, write_cfg)
             # Without END_TOOL the carriage goes back to what it started
             # with: a measured start tool was cold (checked above) and stays
             # cold, an unmeasured one gets its normal pickup. END_TOOL was
@@ -350,7 +365,9 @@ class VortacOffsetCal:
         finally:
             mgr.cold_pickup = False
 
-    def _report(self, gcmd, z_s, xy_s, p, results, save):
+    def _apply_and_report(self, gcmd, z_s, xy_s, p, results, write_cfg):
+        """Every result is used from now on; write_cfg also stages it for
+        SAVE_CONFIG."""
         mgr = self.manager
         lines = ["Offset calibration:"]
         if z_s is not None:
@@ -365,10 +382,11 @@ class VortacOffsetCal:
                 new = r['z']
                 lines.append(
                     f"    Z {tool.gcode_offset_z:.4f} -> {new:.4f} "
-                    f"(delta {new - tool.gcode_offset_z:+.4f}), "
-                    f"N={r['n']:.4f}")
-                if save:
-                    mgr.set_tool_offset_z(tool, new)
+                    f"(delta {new - tool.gcode_offset_z:+.4f})")
+                lines.append(
+                    f"      measured N - P = {r['n']:.4f} - ({p:.4f}) = "
+                    f"{r['n'] - p:.4f}, plus K {z_s.trigger_compensation:.4f}")
+                mgr.set_tool_offset_z(tool, new)
             if 'xy' in r:
                 (nx, ny), (wx, wy) = r['xy'], r['width']
                 lines.append(
@@ -377,26 +395,47 @@ class VortacOffsetCal:
                     f"Y {tool.nozzle_offset_y:.4f} -> {ny:.4f} "
                     f"(delta {ny - tool.nozzle_offset_y:+.4f}), "
                     f"contact width X={wx:.3f} Y={wy:.3f}")
-                if save:
-                    mgr.set_tool_offset_xy(tool, nx, ny)
-        lines.append("Saved — run SAVE_CONFIG to persist." if save else
-                     "Not saved (add SAVE=1 to apply).")
+                mgr.set_tool_offset_xy(tool, nx, ny)
+        # Written to the config, these would stop Klipper from starting.
+        problems = [f"[{s.name}] {problem}" for s in self._sensors()
+                    for problem in s._reach_problems()]
+        if not write_cfg:
+            lines.append("In use until the next Klipper restart. To keep "
+                         "them: run again with WRITE_CFG=1, then SAVE_CONFIG.")
+        elif problems:
+            lines.append(
+                f"In use until the next Klipper restart, but NOT kept for "
+                f"SAVE_CONFIG — Klipper would refuse to start with them: "
+                f"{'; '.join(problems)}. Correct the sensor's position, "
+                f"restart and measure again.")
+        else:
+            for tool, r in results:
+                tool.stage_measured_offsets(
+                    ('z' if 'z' in r else '') + ('xy' if 'xy' in r else ''))
+            lines.append("In use. Run SAVE_CONFIG to write them to the "
+                         "config.")
         if z_s is not None and not z_s.k_tuned:
             lines.append(
                 f"K is not tuned yet (initial "
                 f"{z_s.trigger_compensation:.1f}): the first layer starts "
-                f"about 0.5-1.6 mm high. Babystep it down (or paper test "
-                f"over the bed), then save the Z offset in the UI or run "
-                f"VORTAC_OFFSET_CAL_SAVE_BABYSTEP, and SAVE_CONFIG.")
+                f"about 0.5-1.6 mm high. Tune it once, with one tool:")
+            lines.append(
+                "  1. Print a first layer and lower the Z offset in the UI "
+                "until it is right (this adjustment is live_z).")
+            lines.append(
+                "  2. While it still prints: VORTAC_OFFSET_CAL_SAVE_LIVE_Z "
+                "(or the UI's save Z offset button) moves live_z into K and "
+                "every measured tool.")
+            lines.append("  3. After the print: SAVE_CONFIG.")
         gcmd.respond_info("\n".join(lines))
 
-    def cmd_VORTAC_OFFSET_CAL_SAVE_BABYSTEP(self, gcmd):
+    def cmd_VORTAC_OFFSET_CAL_SAVE_LIVE_Z(self, gcmd):
         z_s = self._sensor_for('z')
         if z_s is None:
             raise gcmd.error(
                 "No offset sensor measures Z (axes: z or xyz) — there is "
-                "no K to fold a babystep into")
-        z_s.fold_babystep(gcmd)
+                "no K to fold live_z into")
+        z_s.fold_live_z(gcmd)
 
     def cmd_VORTAC_OFFSET_CAL_PIN_TOP(self, gcmd):
         """Setup helper for an xy sensor's position Z: the held tool's
@@ -412,7 +451,7 @@ class VortacOffsetCal:
         if tool is None or tool.measured_offset_z is None:
             raise gcmd.error(
                 f"Hold a tool whose Z offset was measured on "
-                f"{z_s.sensor_name} (VORTAC_OFFSET_CAL AXES=z SAVE=1)")
+                f"{z_s.sensor_name} (VORTAC_OFFSET_CAL AXES=z)")
         if not xy_s._sensor_triggered():
             raise gcmd.error(
                 f"{xy_s.sensor_name} is not triggered. Lower the nozzle onto "
@@ -429,8 +468,8 @@ class VortacOffsetCal:
             f"{z_s.trigger_compensation:.3f})). Write it as the third value "
             f"of position: in [{xy_s.name}] and restart.")
 
-    def fold_babystep(self, gcmd):
-        """The held tool prints a good first layer with a live babystep b.
+    def fold_live_z(self, gcmd):
+        """The held tool prints a good first layer with a live_z of b.
         b is the error of K (shared by every measured tool), so it moves
         into K and into every tool's Z offset; the held tool's live offset
         already contains it."""
@@ -446,17 +485,17 @@ class VortacOffsetCal:
             raise gcmd.error(
                 f"{tool.tool_id} has no measured Z offset: K only means "
                 f"something for measured tools. Run VORTAC_OFFSET_CAL "
-                f"TOOL={tool.tool_id} SAVE=1 first")
+                f"TOOL={tool.tool_id} first")
         origin = self.printer.lookup_object(
             'gcode_move').get_status()['homing_origin']
         b = origin[2] - tool.gcode_offset_z
         if abs(b) < 1e-4:
-            gcmd.respond_info("No Z babystep to fold.")
+            gcmd.respond_info("No live_z to fold.")
             return
         limit = self.offset_limit()
         if abs(b) > limit:
             raise gcmd.error(
-                f"Refused: a babystep of {b:+.3f} mm is not a first-layer "
+                f"Refused: a live_z of {b:+.3f} mm is not a first-layer "
                 f"tweak (limit {limit:.1f} mm). Check the live Z "
                 f"offset against {tool.tool_id}'s Z offset "
                 f"{tool.gcode_offset_z:.3f}.")
@@ -473,8 +512,10 @@ class VortacOffsetCal:
             if t.measured_offset_z is not None:
                 mgr.set_tool_offset_z(t, t.gcode_offset_z + b,
                                       adjust_live=t is not tool)
+                # Goes into the config together with the K it contains.
+                t.stage_measured_offsets('z')
         gcmd.respond_info(
-            f"Folded babystep {b:+.4f}: {self.sensor_name} K="
+            f"Folded live_z {b:+.4f}: {self.sensor_name} K="
             f"{self.trigger_compensation:.4f}, every measured tool's Z "
             f"offset moved by the same amount. Run SAVE_CONFIG to persist.")
 
@@ -518,7 +559,11 @@ class VortacOffsetCal:
                 f"{self.safe_z:.2f} on {self.sensor_name}. Raise safe_z or "
                 f"correct position Z.")
         cx, wx = self._centre(gcmd, 0, gx, gy, z, tool.tool_id)
-        cy, wy = self._centre(gcmd, 1, gy, cx, z, tool.tool_id)
+        if self.y_front_only:
+            cy, wy = self._centre_from_front(gcmd, gy, cx, wx, z,
+                                             tool.tool_id)
+        else:
+            cy, wy = self._centre(gcmd, 1, gy, cx, z, tool.tool_id)
         self._lift()
         logging.info("vortac_offset_cal %s: %s centre X=%.4f Y=%.4f "
                      "width X=%.4f Y=%.4f", self.sensor_name, tool.tool_id,
@@ -530,17 +575,32 @@ class VortacOffsetCal:
         then from the plus side moving minus, at `other` on the other axis.
         Each sweep may run to the opposite start point."""
         d = self.approach_distance
-        hits = []
-        for sign in (1, -1):
-            start = [None, None]
-            start[axis] = guess - sign * d
-            start[1 - axis] = other
-            self._travel_to(*start)
-            self._descend_beside(gcmd, z, label)
-            hits.append(self._touch(gcmd, self.mcu_endstop, axis, sign,
-                                    guess + sign * d, label))
-        from_minus, from_plus = hits
+        from_minus, from_plus = [
+            self._touch_side(gcmd, axis, sign, guess, other, z,
+                             guess + sign * d, label)
+            for sign in (1, -1)]
         return (from_minus + from_plus) / 2.0, from_plus - from_minus
+
+    def _centre_from_front(self, gcmd, gy, cx, x_width, z, label):
+        """Pin centre in Y from one touch, moving +Y at the pin centre `cx`.
+        That touch and the two X touches (made at Y = gy, x_width apart) lie
+        on one circle around the pin centre, radius pin + nozzle:
+          (cy - front)^2 = (x_width / 2)^2 + (cy - gy)^2
+        solved for cy. The nozzle never goes further back than gy."""
+        front = self._touch_side(gcmd, 1, 1, gy, cx, z, gy, label)
+        cy = ((gy + front) / 2.0
+              + (x_width / 2.0) ** 2 / (2.0 * (gy - front)))
+        return cy, 2.0 * (cy - front)
+
+    def _touch_side(self, gcmd, axis, sign, guess, other, z, limit, label):
+        """Lower beside the pin, approach_distance before `guess`, and touch
+        it moving along `axis` in direction `sign`, at most to `limit`."""
+        start = [None, None]
+        start[axis] = guess - sign * self.approach_distance
+        start[1 - axis] = other
+        self._travel_to(*start)
+        self._descend_beside(gcmd, z, label)
+        return self._touch(gcmd, self.mcu_endstop, axis, sign, limit, label)
 
     # --------------------------------------------------------------------
     # Helpers
@@ -574,7 +634,7 @@ class VortacOffsetCal:
         return found.get('z'), found.get('xy')
 
     def offset_limit(self):
-        """Largest babystep accepted below a tool's Z offset (also used by
+        """Largest live_z accepted below a tool's Z offset (also used by
         vortac_manager's offset guard)."""
         return OFFSET_FOLD_LIMIT if self.k_tuned else UNTUNED_OFFSET_LIMIT
 
@@ -751,16 +811,22 @@ class VortacOffsetCal:
     def _touch(self, gcmd, endstop, axis, sign, limit, label):
         """Touch the sensor moving along `axis` in direction `sign`, at most
         to `limit`: a fast armed move finds it, then `samples` slow touches
-        give the median. Ends backed off by retract_dist."""
+        give the median. Each of those is printed to the console. Ends backed
+        off by retract_dist."""
+        name = 'XYZ'[axis]
+        where = f"{label} on {self.sensor_name}"
+        if axis != 2:
+            where += f", {'-' if sign > 0 else '+'}{name} side"
         last = self._probe_to(gcmd, endstop, axis, limit, self.speed, label)
         readings = []
-        for _ in range(self.samples):
+        for i in range(self.samples):
             self._retract(axis, last - sign * self.retract_dist)
             last = self._probe_to(gcmd, endstop, axis, limit,
                                   self.probe_speed, label)
             readings.append(last)
+            gcmd.respond_info(
+                f"{where} {i + 1}/{self.samples}: {name}={last:.4f}")
         self._retract(axis, last - sign * self.retract_dist)
-        name = 'XYZ'[axis]
         spread = max(readings) - min(readings)
         if spread > self.sample_tolerance:
             raise gcmd.error(

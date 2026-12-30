@@ -28,14 +28,14 @@
 # TWO COORDINATE SYSTEMS (manage_coordinate_system, default on)
 # The gantry orientation is only half of the frame change. Everything derived
 # from probing the BED — the bed mesh and the gcode offset (tool offsets plus
-# live babystepping) — is valid in the tilted, bed-referenced frame and wrong
+# live_z) — is valid in the tilted, bed-referenced frame and wrong
 # in the flat, frame-referenced one where the docks live:
 #   * the bed mesh is a move transform on every G1, so it shifts the dock Z by
 #     the (edge-clamped) mesh value at the dock XY, and a mesh probed
 #     bed-tilted is meaningless once the gantry is frame-flat anyway;
 #   * dock positions are taught in kinematic coordinates
 #     (toolhead.get_position) but replayed as G1 moves, which the gcode offset
-#     shifts — so no tool offset, hand-set SET_GCODE_OFFSET or babystep value
+#     shifts — so no tool offset, hand-set SET_GCODE_OFFSET or live_z value
 #     may reach a dock move.
 # Hence FLAT enters the "dock" frame (mesh suspended, gcode offset captured
 # and zeroed) and TILT restores the "print" frame (mesh back, offset back).
@@ -50,7 +50,7 @@
 # vortac_manager delegates the frame switch to this module and takes the
 # captured offset over with take_saved_offset() — a tool change must not
 # restore the LEAVING tool's offsets on TILT, it applies the arriving tool's
-# offsets (plus the carried babystep) itself in its final step.
+# offsets (plus the carried live_z) itself in its final step.
 #
 # State lives in RAM only. Power cycle, mid-print loss, or any fresh Z home
 # invalidates it; user must re-run QGL.
@@ -228,7 +228,7 @@ class VortacQglState:
         if apply_offset and offset is not None:
             # ADD it back on top of whatever is live now instead of
             # overwriting: an offset taken out of the way must always come
-            # back, and babystepping done inside the dock frame is a real
+            # back, and live_z changed inside the dock frame is a real
             # adjustment that has to survive too.
             gcode_move = self.printer.lookup_object('gcode_move')
             origin = gcode_move.get_status()['homing_origin']

@@ -96,7 +96,7 @@ every tool change.
    shows each tool flip only on its own dock's strobe (detection also
    establishes the dock map used by tool changes).
 9. **Calibrate the dock position** (next section), then `SAVE_CONFIG`.
-10. **Measure its offsets**: `VORTAC_OFFSET_CAL TOOL=myTool SAVE=1`, then
+10. **Measure its offsets**: `VORTAC_OFFSET_CAL TOOL=myTool WRITE_CFG=1`, then
     `SAVE_CONFIG` — Z on the Z sensor, plus XY if an XY sensor is configured
     (see `DOCS/tool-offsets.html#offset-cal`).
 
@@ -264,9 +264,9 @@ SAVE_CONFIG
 | `VORTAC_DOCK_POWER [DOCK=dockN VALUE=0\|1 ONLY=1 FORCE=1]` | manager | report or override the dock supply |
 | `VORTAC_STATUS_LED [MODE=sense\|power\|detected]` | manager | report or switch what the dock status LED shows |
 | `VORTAC_SET_TOOL_TEMP TOOL=<name>\|Tn TEMP=<C>` | manager | record a tool's print temperature (`TEMP=0` forgets it; PRINT_START uses it) |
-| `VORTAC_OFFSET_CAL [TOOL=<name>[,<name>...]\|ALL] [AXES=z\|xy\|xyz] [SAVE=1] [END_TOOL=<name>]` | offset_cal | measure tool offsets on the offset sensors — Z (Sexbolt) and/or XY (Nudge), one pickup per tool (cold, homed, QGL, empty carriage when printing — PRINT_START runs it for the tools in `USED=`); `SAVE=1` applies them, then `SAVE_CONFIG`; `END_TOOL` keeps that tool on the carriage, cold, until its `T<n>` |
+| `VORTAC_OFFSET_CAL [TOOL=<name>[,<name>...]\|ALL] [AXES=z\|xy\|xyz] [WRITE_CFG=1] [END_TOOL=<name>]` | offset_cal | measure tool offsets on the offset sensors — Z (Sexbolt) and/or XY (Nudge), one pickup per tool (cold, homed, QGL, empty carriage when printing — PRINT_START runs it for the tools in `USED=`); the results are used until the next restart, `WRITE_CFG=1` also keeps them for `SAVE_CONFIG`; `END_TOOL` keeps that tool on the carriage, cold, until its `T<n>` |
 | `VORTAC_OFFSET_CAL_PIN_TOP` | offset_cal | XY sensor setup: prints its `position` Z while a held, Z-measured nozzle just triggers the pin |
-| `VORTAC_OFFSET_CAL_SAVE_BABYSTEP` | offset_cal | fold the held (measured) tool's first-layer babystep into K and every measured tool's Z offset (run during the print) |
+| `VORTAC_OFFSET_CAL_SAVE_LIVE_Z` | offset_cal | fold the held (measured) tool's first-layer live_z into K and every measured tool's Z offset (run during the print) |
 | `VORTAC_CALIBRATE [DIR=cw\|ccw\|both]` | grabber | populate AS5047D LUT (default: both directions, reports backlash) |
 | `VORTAC_SET_ZERO` | grabber | set zero offset to current angle |
 | `VORTAC_MOVE TARGET=deg [MODE=shortest\|cw\|ccw]` | grabber | closed-loop angle move |

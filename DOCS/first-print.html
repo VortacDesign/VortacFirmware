@@ -102,7 +102,7 @@ runs these steps. Use it as is; tune it through its variables (<a href="#macros"
         then parks it.</td></tr>
     <tr><td>5</td><td><code>SET_GCODE_OFFSET X=0 Y=0 Z=0</code></td>
         <td>Only now: while a tool is held, the gcode offset <em>is</em> that tool's offset. This
-        clears leftover babystepping.</td></tr>
+        clears leftover live_z.</td></tr>
     <tr><td>6</td><td><code>VORTAC_DETECT</code> — only if the dock map is invalid</td>
         <td><code>auto_detect</code> already ran it ~3 s after startup. Needed before step 10,
         which picks tools up.</td></tr>
@@ -113,7 +113,7 @@ runs these steps. Use it as is; tune it through its variables (<a href="#macros"
     <tr><td>9</td><td><code>BED_MESH_CALIBRATE</code> (<code>MESH=</code> can load a profile or skip)</td>
         <td>Still empty, and the toolhead is already down after QGL.</td></tr>
     <tr><td>10</td><td>Offset measurement: wait until the used nozzles are below 49 °C, then
-        <code>VORTAC_OFFSET_CAL TOOL=&lt;used&gt; END_TOOL=&lt;start&gt; SAVE=1</code>, then move to
+        <code>VORTAC_OFFSET_CAL TOOL=&lt;used&gt; END_TOOL=&lt;start&gt;</code>, then move to
         the prime line</td>
         <td>Only with a <code>[vortac_offset_cal]</code> sensor and
         <code>variable_offset_cal: 1</code>. Measures what the sensors cover (Z, plus XY with an XY
@@ -145,7 +145,7 @@ runs these steps. Use it as is; tune it through its variables (<a href="#macros"
       <li><code>VORTAC_GANTRY_FLAT</code> — dock geometry; bed mesh and gcode offset parked</li>
       <li>Park the old tool, fetch the new one, drop out of the dock lane</li>
       <li><code>VORTAC_GANTRY_TILT</code> — print geometry and mesh restored</li>
-      <li>Activate the new extruder, apply its offsets (live babystepping carried over)</li>
+      <li>Activate the new extruder, apply its offsets (live_z carried over)</li>
       <li>Pickup step: heat and wait, give the retract back</li>
       <li><code>tool_activate_gcode</code> for the new tool</li>
     </ol>
@@ -445,9 +445,9 @@ wipe, an LED. Both default to empty; leaving them empty is a complete setup.</p>
       measured it, so look at <a href="tool-offsets.html#offset-cal-trouble">sensor
       troubleshooting</a>; without one, measure it <a href="tool-offsets.html#z-procedure">by
       hand</a>.</li>
-  <li><strong>Every tool off by the same amount</strong> — babystep
+  <li><strong>Every tool off by the same amount</strong> — adjust live_z
       (<code>SET_GCODE_OFFSET Z_ADJUST=…</code>) and fold it with
-      <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> while the tool still prints. Live adjustments are
+      <code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code> while the tool still prints. Live adjustments are
       RAM only. See <a href="tool-offsets.html#offset-cal-steps">First measurement and K</a>.</li>
   <li><strong>Registration between tools</strong> — colour boundaries or a two-tool alignment
       pattern reveal XY offset error. Fix it with the

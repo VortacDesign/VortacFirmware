@@ -42,8 +42,8 @@ and the example print macros. Type in the filter box to narrow the overview tabl
 <tr><td class="cmd"><code>VORTAC_DOCK_CAL_STATUS</code></td><td>manager</td><td>report the selected calibration dock/tool and the detection map</td></tr>
 <tr><td class="cmd"><code>VORTAC_DOCK_CAL_SAVE</code></td><td>manager</td><td>save the current position as the selected tool's hooked/engage XYZ at the selected dock</td></tr>
 <tr><td class="cmd"><code>VORTAC_DOCK_SAVE_POS DOCK=dockN [TOOL=&lt;tool&gt;]</code></td><td>manager</td><td>same without a selection; <code>TOOL=</code> defaults to the held tool</td></tr>
-<tr><td class="cmd"><code>VORTAC_OFFSET_CAL [TOOL=…] [AXES=…] [SAVE=1] [END_TOOL=…]</code></td><td>offset_cal</td><td>measure tool offsets on the offset sensors (<a href="#offset-cal">details</a>)</td></tr>
-<tr><td class="cmd"><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code></td><td>offset_cal</td><td>fold the live Z babystep into K and every measured tool's Z offset (<a href="#offset-cal-babystep">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_OFFSET_CAL [TOOL=…] [AXES=…] [WRITE_CFG=1] [END_TOOL=…]</code></td><td>offset_cal</td><td>measure tool offsets on the offset sensors (<a href="#offset-cal">details</a>)</td></tr>
+<tr><td class="cmd"><code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code></td><td>offset_cal</td><td>fold live_z into K and every measured tool's Z offset (<a href="#offset-cal-live-z">details</a>)</td></tr>
 <tr><td class="cmd"><code>VORTAC_OFFSET_CAL_PIN_TOP</code></td><td>offset_cal</td><td>setup helper: print the <code>position</code> Z for an <code>axes: xy</code> sensor (<a href="#offset-cal-pin-top">details</a>)</td></tr>
 <tr><td class="cmd"><code>VORTAC_GANTRY_FLAT [SPEED=]</code></td><td>qgl_state</td><td>gantry frame-flat and into the dock coordinate system: bed mesh suspended, gcode offset parked</td></tr>
 <tr><td class="cmd"><code>VORTAC_GANTRY_TILT [SPEED=]</code></td><td>qgl_state</td><td>gantry bed-flat and back to the print coordinate system: mesh and parked offset handed back on top of what is live</td></tr>
@@ -146,13 +146,15 @@ it only when the map is not valid.</p>
 <thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>TOOL</code></td><td>held tool</td><td>a tool, a list (<code>TOOL=a,b</code>) or <code>ALL</code>; each tool is picked up once, cold</td></tr>
-<tr><td><code>AXES</code></td><td>all configured</td><td><code>z</code>, <code>xy</code> or <code>xyz</code>. Z: P with the empty carriage, then N per tool. XY: pin centre from four side touches</td></tr>
-<tr><td><code>SAVE</code></td><td>0</td><td><code>1</code> applies the results; <code>SAVE_CONFIG</code> stores them</td></tr>
+<tr><td><code>AXES</code></td><td>all configured</td><td><code>z</code>, <code>xy</code> or <code>xyz</code>. Z: P with the empty carriage, then N per tool. XY: pin centre from the side touches</td></tr>
+<tr><td><code>WRITE_CFG</code></td><td>0</td><td>The results are always used right away, until the next Klipper restart. <code>1</code> also hands them to the config: the next <code>SAVE_CONFIG</code> writes them</td></tr>
 <tr><td><code>END_TOOL</code></td><td>—</td><td>one of the measured tools: measured last and kept on the carriage, cold. Its <code>T&lt;n&gt;</code> then heats, primes and activates it without moving</td></tr>
 </tbody>
 </table>
 </div>
-<p>It reports old and new offsets with deltas, plus P, N and the XY contact width. Without
+<p>It prints every sample as it is taken
+(<a href="tool-offsets.html#offset-cal-repeat">format</a>), then old and new offsets with deltas,
+how each Z adds up (N &minus; P + K), and the XY contact width. Without
 <code>END_TOOL</code> it restores the carriage it started with. After an error it only lifts
 clear of the sensor.</p>
 <p>It refuses when:</p>
@@ -165,9 +167,9 @@ clear of the sensor.</p>
 </ul>
 <p>All messages: <a href="tool-offsets.html#offset-cal-trouble">sensor troubleshooting</a>.</p>
 
-<h3 id="offset-cal-babystep"><code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code></h3>
+<h3 id="offset-cal-live-z"><code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code></h3>
 <p>Run it during the print, holding the tool you tuned the first layer with, then
-<code>SAVE_CONFIG</code>. It moves the live Z babystep into the Z sensor's
+<code>SAVE_CONFIG</code>. It moves live_z into the Z sensor's
 <code>trigger_compensation</code> (K) and into every measured tool's Z offset.</p>
 <ul>
   <li>The held tool needs a measured Z offset, in the print frame with its offsets applied.</li>
@@ -187,6 +189,11 @@ lower its nozzle until it just triggers the pin from above, then run it. It prin
 <h3 id="calibrate">Build the LUT: <code>VORTAC_CALIBRATE</code></h3>
 <p>Builds and stages the LUT — run <code>SAVE_CONFIG</code> after. Workflow:
 <a href="calibration.html#lut">Calibration</a>.</p>
+<div class="callout danger">
+  <span class="callout-title">Never with a tool held</span>
+  <p>It turns the grabber through full revolutions, which releases a held tool. Nothing refuses it
+  in that state. Tool offsets are measured with <code>VORTAC_OFFSET_CAL</code>.</p>
+</div>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead>
@@ -258,7 +265,7 @@ direction.</p>
 <tbody>
 <tr><td><code>QUAD_GANTRY_LEVEL</code>, <code>BED_MESH_CALIBRATE</code>, <code>PROBE</code>, <code>PROBE_ACCURACY</code>, …</td><td>refused while a tool is held or a <code>grab_sense</code> pin reads grabbed — the nozzle would hit the bed before the probe triggers (<a href="modules.html#probe-guard">probe guard</a>). Park with <code>VORTAC_UNLOAD</code> first</td></tr>
 <tr><td><code>PROBE_CALIBRATE</code></td><td>disabled: the probe <code>z_offset</code> must stay 0. Tool Z offsets come from <code>VORTAC_OFFSET_CAL</code></td></tr>
-<tr><td><code>Z_OFFSET_APPLY_PROBE</code>, <code>Z_OFFSET_APPLY_ENDSTOP</code></td><td>run <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (the UIs' "save Z offset" button)</td></tr>
+<tr><td><code>Z_OFFSET_APPLY_PROBE</code>, <code>Z_OFFSET_APPLY_ENDSTOP</code></td><td>run <code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code> (the UIs' "save Z offset" button)</td></tr>
 <tr><td><code>SET_GCODE_OFFSET</code>, <code>RESTORE_GCODE_STATE</code></td><td>refused if Z would drop more than 1&nbsp;mm below the held tool's Z offset (2.5&nbsp;mm while K is untuned) — <a href="modules.html#offset-guard">offset guard</a>. Afterwards the bed mesh lookup follows the XY offset (<a href="modules.html#mesh-lookup">mesh lookup</a>)</td></tr>
 <tr><td><code>QUAD_GANTRY_LEVEL</code></td><td>tracked by <code>vortac_qgl_state</code>: a run from frame-flat starts with clean deltas, and it always ends in the print frame</td></tr>
 <tr><td><code>RESTART</code>, <code>FIRMWARE_RESTART</code></td><td>with dock power enabled: energize every dock first, so no tool board is dark at the next start</td></tr>

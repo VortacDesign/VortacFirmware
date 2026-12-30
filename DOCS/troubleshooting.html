@@ -456,7 +456,7 @@ fix. Quoted messages are what Klipper prints; <code>…</code> stands for tool o
     <code>VORTAC_QGL_STATUS</code> shows <code>frame: dock</code>, the parked offset and whether
     a mesh is suspended.</p>
     <p><strong>Fix:</strong> <code>VORTAC_GANTRY_TILT</code> (or the panel's <em>Tilt</em>
-    button) hands both back. The offset is <em>added</em> on top of what is live, so babysteps
+    button) hands both back. The offset is <em>added</em> on top of what is live, so live_z changes
     made in the dock frame survive. A <code>QUAD_GANTRY_LEVEL</code> does the same — it always
     ends bed-tilted.</p>
     <p><strong>Lost only across a restart:</strong> the parked values live in RAM. Re-run
@@ -475,11 +475,11 @@ fix. Quoted messages are what Klipper prints; <code>…</code> stands for tool o
     restored from an empty carriage. It is refused
     (<a href="modules.html#offset-guard">offset guard</a>).</p>
     <p><code>PROBE_CALIBRATE</code> would write a probe <code>z_offset</code>, which must stay 0.
-    The UI's "save Z offset" button still works: it folds the babystep into K.</p>
-    <p><strong>Fix:</strong> babystep with <code>Z_ADJUST</code>; reset with
+    The UI's "save Z offset" button still works: it folds live_z into K.</p>
+    <p><strong>Fix:</strong> adjust live_z with <code>Z_ADJUST</code>; reset with
     <code>SET_GCODE_OFFSET Z=&lt;tool offset&gt;</code> (the message names the value). Tool Z
-    offsets come from <code>VORTAC_OFFSET_CAL</code>; fold a first-layer babystep with
-    <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code>
+    offsets come from <code>VORTAC_OFFSET_CAL</code>; fold a first-layer live_z with
+    <code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code>
     (<a href="tool-offsets.html#offset-cal">Tool Offsets</a>).</p>
   </div>
 </details>

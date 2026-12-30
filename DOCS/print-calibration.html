@@ -137,7 +137,7 @@ first layer entirely, and a different plate is handled by the next mesh.</p>
   the manager disables it. Because <code>mcu/vortac.cfg</code> declares <code>z_offset: 0</code>,
   a value in the <code>SAVE_CONFIG</code> block would be ignored anyway. The UI's "save Z offset"
   button (<code>Z_OFFSET_APPLY_PROBE</code> / <code>Z_OFFSET_APPLY_ENDSTOP</code>) is redirected
-  to <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> — see
+  to <code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code> — see
   <a href="tool-offsets.html#offset-cal-steps">First measurement and K</a>.
   <code>position_endstop</code> is only ever edited by hand.</p>
 </div>
@@ -349,12 +349,13 @@ Offsets</a>, then <a href="first-print.html">First Print</a>.</p>
 <thead><tr><th>Result</th><th>Where it lives</th><th>Survives restart?</th></tr></thead>
 <tbody>
 <tr><td>PID values, saved bed mesh profiles</td><td>autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
-<tr><td>Measured tool offsets (<code>measured_offset_x/y/z</code>), sensor <code>trigger_compensation</code> (K)</td><td>autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
+<tr><td>Measured tool offsets</td><td>RAM; with <code>WRITE_CFG=1</code> also the autosave block (<code>measured_offset_x/y/z</code>)</td><td>Only with <code>WRITE_CFG=1</code> + <code>SAVE_CONFIG</code> (<a href="tool-offsets.html#offset-cal-write-cfg">needed?</a>)</td></tr>
+<tr><td>Sensor <code>trigger_compensation</code> (K)</td><td>autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
 <tr><td>Dock positions, grabber LUT, zero offset</td><td>autosave block</td><td><strong>Yes</strong> — after <code>SAVE_CONFIG</code></td></tr>
 <tr><td>Per-tool <code>nozzle_offset_*</code>, <code>rotation_distance</code>, shaper values</td><td>your tool <code>.cfg</code> (<code>overrides:</code>)</td><td><strong>Yes</strong> — plain config, you wrote them</td></tr>
 <tr><td>QGL tilt (stored deltas, FLAT/TILT state), bed mesh in use</td><td>RAM</td><td><strong>No</strong> — <code>QUAD_GANTRY_LEVEL</code> + <code>BED_MESH_CALIBRATE</code> (<code>PRINT_START</code> does both)</td></tr>
 <tr><td>Dock map / detected tools</td><td>RAM</td><td><strong>No</strong> — <code>VORTAC_DETECT</code> (runs at startup with <code>auto_detect</code>)</td></tr>
-<tr><td>Live <code>SET_GCODE_OFFSET</code> adjustments (babystep)</td><td>RAM</td><td><strong>No</strong> — fold them with <code>VORTAC_OFFSET_CAL_SAVE_BABYSTEP</code> (sensor) or into <code>nozzle_offset_z</code> (by hand)</td></tr>
+<tr><td>Live <code>SET_GCODE_OFFSET</code> adjustments (live_z)</td><td>RAM</td><td><strong>No</strong> — fold them with <code>VORTAC_OFFSET_CAL_SAVE_LIVE_Z</code> (sensor) or into <code>nozzle_offset_z</code> (by hand)</td></tr>
 </tbody>
 </table>
 </div>

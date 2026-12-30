@@ -103,12 +103,12 @@ and one for printing.
   bed mesh suspended, gcode offset captured and zeroed — and TILT restores
   the **print frame**: mesh handed back (never clobbering one loaded or
   probed in the meantime) and the captured offset ADDED back on top of
-  whatever is live, so babystepping done inside the dock frame survives too.
+  whatever is live, so live_z changed inside the dock frame survives too.
   An offset that is taken out of the way always comes back. The probe's own
   `z_offset` is not part of this (not a move transform, applies only while
   probing). During a tool change `vortac_manager` takes the captured offset
   over via `take_saved_offset()` and applies the *arriving* tool's offsets
-  plus the carried babystep itself.
+  plus the carried live_z itself.
 - **Mechanic:** at `klippy:ready`, hooks `quad_gantry_level.z_helper.adjust_steppers`
   to capture each delta vector into `stored_deltas`. FLAT replays
   `-stored_deltas`, TILT replays `+stored_deltas`. Wraps `QUAD_GANTRY_LEVEL`
@@ -282,7 +282,7 @@ display names like `miniGrey`. `TOOL=` parameters accept the tool name
   → `_fetch_from_dock(target)` → `VORTAC_GANTRY_TILT` (print frame) →
   `ACTIVATE_EXTRUDER EXTRUDER=<extruder_name>` (+ `SET_INPUT_SHAPER`, see
   above) → `SET_GCODE_OFFSET`
-  (arriving tool's offsets + the carried babystep) → `tool_activate_gcode`.
+  (arriving tool's offsets + the carried live_z) → `tool_activate_gcode`.
   Without `[vortac_qgl_state]` the manager does the zeroing and the mesh
   suspension itself. The carried adjustment lives on the manager
   (`pending_offset_adjust`), so a change that aborts before the final

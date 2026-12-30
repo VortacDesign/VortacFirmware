@@ -319,25 +319,28 @@ class VortacTool:
             {'x': float(x), 'y': float(y), 'z': float(z)})
 
     def set_measured_offset_z(self, value):
-        """Persist a measured Z offset (user runs SAVE_CONFIG). Only call
-        through vortac_manager.set_tool_offset_z, which keeps the live gcode
-        offset consistent."""
-        self.printer.lookup_object('configfile').set(
-            self.name, 'measured_offset_z', f'{value:.4f}')
+        """Use a measured Z offset until the next restart. Only call through
+        vortac_manager.set_tool_offset_z, which keeps the live gcode offset
+        consistent."""
         self.measured_offset_z = value
         self.gcode_offset_z = value
 
     def set_measured_offset_xy(self, x, y):
-        """Persist a measured XY nozzle offset (user runs SAVE_CONFIG). Only
-        call through vortac_manager.set_tool_offset_xy, which keeps the live
-        gcode offset consistent."""
-        cfg = self.printer.lookup_object('configfile')
-        cfg.set(self.name, 'measured_offset_x', f'{x:.4f}')
-        cfg.set(self.name, 'measured_offset_y', f'{y:.4f}')
+        """Use a measured XY nozzle offset until the next restart. Only call
+        through vortac_manager.set_tool_offset_xy, which keeps the live gcode
+        offset consistent."""
         self.measured_offset_x = self.nozzle_offset_x = x
         self.measured_offset_y = self.nozzle_offset_y = y
         self.gcode_offset_x = x - self.probe_x
         self.gcode_offset_y = y - self.probe_y
+
+    def stage_measured_offsets(self, axes):
+        """Hand the measured offsets of `axes` (e.g. 'xy') to the config, for
+        the next SAVE_CONFIG."""
+        configfile = self.printer.lookup_object('configfile')
+        for axis in axes:
+            option = f'measured_offset_{axis}'
+            configfile.set(self.name, option, f'{getattr(self, option):.4f}')
 
     # --------------------------------------------------------------------
     # Status (for Mainsail/Fluidd dashboards and templates)

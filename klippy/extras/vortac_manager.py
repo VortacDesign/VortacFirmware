@@ -15,11 +15,11 @@
 #       are taught in kinematic coordinates (toolhead.get_position in
 #       _save_dock_pos) but the dock routines run as G1 moves, which both the
 #       offset and the mesh transform shift. Neither saved tool offsets,
-#       hand-set SET_GCODE_OFFSET values nor live babystepping may move the
+#       hand-set SET_GCODE_OFFSET values nor live_z may move the
 #       docks.
 #   2b. take the parked offset over from qgl_state -- the live adjustment
 #       (parked offset minus the leaving tool's configured offset, i.e.
-#       babystepping) is captured here and re-applied in step 6 so it
+#       live_z) is captured here and re-applied in step 6 so it
 #       survives the change. TILT must not hand the LEAVING tool's offset
 #       back, so ownership moves to the manager here.
 #       Without [vortac_qgl_state] the manager does the zeroing and the mesh
@@ -147,7 +147,7 @@ import shlex
 # dock_retries, dock_contact_settle, sense_settle.
 
 # How far a gcode Z offset may drop below the held tool's own Z offset
-# before it is refused (_guard_offset_change). Babysteps are tenths of a
+# before it is refused (_guard_offset_change). live_z is tenths of a
 # millimetre; dropping the whole tool offset (several mm) is a bed crash.
 OFFSET_GUARD_MARGIN = 1.0
 
@@ -439,7 +439,7 @@ class VortacManager:
         # Bed mesh suspended for dock motion (step 2b). Held on self so an
         # aborted change can still restore it on the next attempt.
         self.suspended_mesh = None
-        # Live offset adjustment (babystepping / hand-set SET_GCODE_OFFSET)
+        # Live offset adjustment (live_z / hand-set SET_GCODE_OFFSET)
         # taken out of the way for dock motion in step 2b and added back on
         # top of the arriving tool's offsets in step 6. Held on self, never
         # in a local: an offset that is removed must always come back, so a
@@ -730,7 +730,7 @@ class VortacManager:
         which must stay 0; Z_OFFSET_APPLY_ENDSTOP writes position_endstop,
         which the absolute mesh cancels out again. The two Z_OFFSET_APPLY_*
         commands are what the UIs' "save Z offset" buttons send (Mainsail,
-        KlipperScreen), so they fold the babystep into K instead."""
+        KlipperScreen), so they fold live_z into K instead."""
         gcode = self.printer.lookup_object('gcode')
         if gcode.register_command('PROBE_CALIBRATE', None) is not None:
             def refuse(gcmd):
@@ -747,16 +747,16 @@ class VortacManager:
             def fold(gcmd, _cmd=cmd):
                 if not self.printer.lookup_objects('vortac_offset_cal'):
                     raise gcmd.error(
-                        f"Vortac: {_cmd} saves a babystep into the offset "
+                        f"Vortac: {_cmd} saves live_z into the offset "
                         f"sensor's trigger_compensation, but no "
                         f"[vortac_offset_cal] section is configured.")
                 gcmd.respond_info(
-                    f"{_cmd} -> VORTAC_OFFSET_CAL_SAVE_BABYSTEP")
+                    f"{_cmd} -> VORTAC_OFFSET_CAL_SAVE_LIVE_Z")
                 gcode.run_script_from_command(
-                    "VORTAC_OFFSET_CAL_SAVE_BABYSTEP")
+                    "VORTAC_OFFSET_CAL_SAVE_LIVE_Z")
 
             gcode.register_command(
-                cmd, fold, desc="Vortac: fold the live Z babystep into K")
+                cmd, fold, desc="Vortac: fold live_z into K")
 
     # --------------------------------------------------------------------
     # Gcode offset guard and bed mesh lookup under the nozzle
@@ -827,7 +827,7 @@ class VortacManager:
         margin = OFFSET_GUARD_MARGIN
         if tool.measured_offset_z is not None:
             # Measured while K was untuned, the tool sits high on purpose;
-            # its first babystep may come down further.
+            # live_z may come down further.
             margin = max([margin] + [
                 oc.offset_limit() for _, oc in
                 self.printer.lookup_objects('vortac_offset_cal')
@@ -839,8 +839,8 @@ class VortacManager:
                 f"{tool.tool_id}'s nozzle {tool.gcode_offset_z - new_z:.2f} "
                 f"mm below its calibrated height. Z is relative to the "
                 f"probe trigger, so the tool offset IS the Z offset "
-                f"({tool.gcode_offset_z:.3f}). Babystep relative to it "
-                f"(Z_ADJUST), or reset with SET_GCODE_OFFSET "
+                f"({tool.gcode_offset_z:.3f}). Adjust live_z "
+                f"relative to it (Z_ADJUST), or reset with SET_GCODE_OFFSET "
                 f"Z={tool.gcode_offset_z:.3f}.")
 
     def _apply_mesh_offsets(self, mesh):
@@ -895,7 +895,7 @@ class VortacManager:
 
     def _forget_held_tool(self):
         """current_tool goes to None without a tool change (detection found
-        the carriage empty, or CLEAR=1). Only the babystep stays in the live
+        the carriage empty, or CLEAR=1). Only live_z stays in the live
         offset: the tool's own offsets (several mm in Z) would otherwise be
         carried into the next pickup as a live adjustment."""
         tool = self.current_tool
@@ -914,12 +914,13 @@ class VortacManager:
             f'Z={origin[2] - tool.gcode_offset_z:.6f} MOVE=0')
 
     def set_tool_offset_z(self, tool, value, adjust_live=True):
-        """The one way to change a tool's Z offset at runtime (persisted,
-        SAVE_CONFIG writes it). If the tool is held with its offsets
-        applied, the live offset moves by the same delta — otherwise the
-        next change would read -delta as babystepping and carry it on.
+        """The one way to change a tool's Z offset at runtime (lasts until
+        the next restart; tool.stage_measured_offsets keeps it). If the tool
+        is held with its offsets applied, the live offset moves by the same
+        delta — otherwise the next change would read -delta as live_z
+        and carry it on.
         adjust_live=False when the live offset already contains the delta
-        (folding a babystep)."""
+        (folding live_z)."""
         delta = value - tool.gcode_offset_z
         tool.set_measured_offset_z(value)
         if (adjust_live and tool is self.current_tool
@@ -928,10 +929,9 @@ class VortacManager:
                 f'SET_GCODE_OFFSET Z_ADJUST={delta:.6f} MOVE=0')
 
     def set_tool_offset_xy(self, tool, x, y):
-        """The one way to change a tool's XY nozzle offset at runtime
-        (persisted, SAVE_CONFIG writes it). Like set_tool_offset_z, a held
-        tool's live offset moves by the same delta; the mesh lookup follows
-        through the SET_GCODE_OFFSET hook."""
+        """The one way to change a tool's XY nozzle offset at runtime. Like
+        set_tool_offset_z, a held tool's live offset moves by the same delta;
+        the mesh lookup follows through the SET_GCODE_OFFSET hook."""
         dx = x - tool.nozzle_offset_x
         dy = y - tool.nozzle_offset_y
         tool.set_measured_offset_xy(x, y)
@@ -1811,7 +1811,7 @@ class VortacManager:
                 # the mesh back and put the parked offset back EXACTLY as it
                 # was before FLAT (it is the complete value, tool config
                 # included whenever that was applied), added on top of
-                # anything babystepped in the meantime. qgl_state must not do
+                # any live_z change made in the meantime. qgl_state must not do
                 # it itself: if the offsets were never applied, the catch-up
                 # below still has to add the tool's config on top.
                 parked = self.qgl_state.take_saved_offset()
@@ -1897,7 +1897,7 @@ class VortacManager:
 
         # 2b. Offset-free dock motion (see sequence comment at the top).
         # Capture the live adjustment — whatever the offset carried beyond
-        # the leaving tool's configured offset (babystepping, manual
+        # the leaving tool's configured offset (live_z, manual
         # SET_GCODE_OFFSET) — so step 6 can put it back. In the managed case
         # the offset was already parked and zeroed by FLAT, so it is taken
         # over from there (and dropped there, so TILT does not restore the
@@ -1915,7 +1915,7 @@ class VortacManager:
         # Subtract the leaving tool's config offsets only if step 6 really
         # applied them — after a mid-change abort (or a manual
         # VORTAC_SET_CURRENT_TOOL) homing_origin never contained them, and
-        # subtracting would inject -cfg as a phantom "babystep".
+        # subtracting would inject -cfg as a phantom live_z.
         cur = self.current_tool if self.offsets_applied else None
         # Add whatever a previously aborted change still owes (normally
         # zero): after such an abort the offsets are already parked at zero,

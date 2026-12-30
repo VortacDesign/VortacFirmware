@@ -17,3 +17,5 @@
 
 # ...but always keep the committed templates
 !*.example.cfg
+
+__pycache__/
