@@ -10,6 +10,7 @@ const PAGES = [
   { file: "configuration.html",   title: "Configuration" },
   { file: "calibration.html",     title: "Calibration" },
   { file: "print-calibration.html", title: "Print Calibration" },
+  { file: "tool-offsets.html",    title: "Tool Offsets" },
   { file: "first-print.html",     title: "First Print" },
   { file: "klipperscreen.html",   title: "KlipperScreen" },
   { file: "web-ui.html",          title: "Web UI" },

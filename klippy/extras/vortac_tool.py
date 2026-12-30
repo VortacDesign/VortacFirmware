@@ -1,7 +1,8 @@
 # vortac_tool.py — per-tool config sections for the Vortac toolchanger
 #
 # Each [vortac_tool <name>] block describes ONE logical tool: its target MCU
-# namespace, gcode offsets, sense pins, and per-dock hooked/engage positions.
+# namespace, nozzle offsets (relative to the probe), sense pins, and per-dock
+# hooked/engage positions.
 # Normally the section is INJECTED by include_with from the MCU template
 # ([vortac_tool TN] placeholder -> [vortac_tool miniGrey]) with tool_index,
 # mcu_name, canbus_uuid and extruder_name auto-filled; a statically written
@@ -33,6 +34,41 @@ import re
 def _trailing_int(name):
     m = re.search(r'(\d+)$', name)
     return int(m.group(1)) if m else None
+
+
+def _probe_xy_offset(config):
+    """[probe] x/y_offset, read from the config so tool and probe load order
+    does not matter."""
+    if not config.has_section('probe'):
+        return 0.0, 0.0
+    probe = config.getsection('probe')
+    return (probe.getfloat('x_offset', 0.0),
+            probe.getfloat('y_offset', 0.0))
+
+
+# shaper_defs is imported lazily: only tools with their own input shaper
+# need it, so configs without one keep loading on any Klipper version.
+
+def _shaper_cfg(shaper_type):
+    """Klipper's shaper definition for a type, or None -- matched exactly as
+    the running Klipper's [input_shaper] would match it."""
+    from . import shaper_defs
+    get_shaper_cfg = getattr(shaper_defs, 'get_shaper_cfg', None)
+    if get_shaper_cfg is not None:  # newer Klipper, knows "mzv(n=3, t=0.75)"
+        return get_shaper_cfg(shaper_type)
+    return next((s for s in shaper_defs.INPUT_SHAPERS
+                 if s.name == shaper_type), None)
+
+
+def _global_damping(config, axis):
+    """damping_ratio_<axis> of the global [input_shaper] -- a tool's own
+    shaper type runs with it, so it must fit that type's limit."""
+    from . import shaper_defs
+    default = getattr(shaper_defs, 'DEFAULT_DAMPING_RATIO', 0.1)
+    if not config.has_section('input_shaper'):
+        return default
+    return config.getsection('input_shaper').getfloat(
+        f'damping_ratio_{axis}', default)
 
 
 def _parse_dock_positions(config):
@@ -130,10 +166,55 @@ class VortacTool:
         self.grab_sense_state = None
         self.sense_state_time = None
 
-        # GCode offsets (applied by manager when this tool is loaded)
-        self.gcode_offset_x = config.getfloat('gcode_offset_x', 0.0)
-        self.gcode_offset_y = config.getfloat('gcode_offset_y', 0.0)
-        self.gcode_offset_z = config.getfloat('gcode_offset_z', 0.0)
+        # Nozzle offsets: distance from the PROBE to this nozzle, probe minus
+        # nozzle (seen from above: nozzle in front of the probe -> +Y, left
+        # of it -> +X; tip below the probe trigger height -> +Z). That is
+        # what CAD or a sensor measures. Required for a usable tool: 0/0/0
+        # would put the nozzle where the probe is, i.e. mm into the bed.
+        #
+        # The gcode offset the manager applies when the tool is loaded is
+        # the distance from the kinematic reference point instead (the
+        # reference point is the probe minus [probe] x/y_offset):
+        #   gcode_offset = nozzle_offset - [probe] offset
+        # (Z: [probe] z_offset is 0, checked by vortac_manager.)
+        for axis in 'xyz':
+            if config.get(f'gcode_offset_{axis}', None) is not None:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: gcode_offset_{axis} is no "
+                    f"longer supported. Offsets are now relative to the "
+                    f"probe: rename to nozzle_offset_x/y/z and convert once "
+                    f"(x + [probe] x_offset, y + [probe] y_offset, z - the "
+                    f"old [probe] z_offset). See DOCS/tool-offsets.html"
+                    f"#migration.")
+        def offset(axis):
+            # No default for a usable tool -> Klipper reports it as missing.
+            # A ghost (calibration-only autosave section) needs none.
+            key = f'nozzle_offset_{axis}'
+            if self.available:
+                return config.getfloat(key)
+            return config.getfloat(key, 0.0)
+        self.nozzle_offset_x = offset('x')
+        self.nozzle_offset_y = offset('y')
+        self.gcode_offset_z = offset('z')
+        # A sensor measurement (vortac_offset_cal) wins over the rough value.
+        # Lives in the SAVE_CONFIG block only — no template provides it, so
+        # include_with never overwrites it.
+        self.measured_offset_z = config.getfloat('measured_offset_z', None)
+        if self.measured_offset_z is not None:
+            self.gcode_offset_z = self.measured_offset_z
+        self.measured_offset_x = config.getfloat('measured_offset_x', None)
+        self.measured_offset_y = config.getfloat('measured_offset_y', None)
+        if (self.measured_offset_x is None) != (self.measured_offset_y is None):
+            raise config.error(
+                f"vortac_tool {self.tool_id}: measured_offset_x and "
+                f"measured_offset_y come as a pair (VORTAC_OFFSET_CAL writes "
+                f"both) — delete the single one from the SAVE_CONFIG block")
+        if self.measured_offset_x is not None:
+            self.nozzle_offset_x = self.measured_offset_x
+            self.nozzle_offset_y = self.measured_offset_y
+        self.probe_x, self.probe_y = _probe_xy_offset(config)
+        self.gcode_offset_x = self.nozzle_offset_x - self.probe_x
+        self.gcode_offset_y = self.nozzle_offset_y - self.probe_y
 
         # Per-dock hooked/engage positions: params_<dock>_x|y|z
         self.dock_positions = _parse_dock_positions(config)
@@ -154,6 +235,39 @@ class VortacTool:
         if config.get('tool_deactivate_gcode', None) is not None:
             self.tool_deactivate_gcode = gcode_macro.load_template(
                 config, 'tool_deactivate_gcode', '')
+
+        # Optional per-tool input shaper, axis -> (type, freq). vortac_manager
+        # applies it whenever this tool becomes the held one; an axis without
+        # its own values uses the global [input_shaper] settings. Type and
+        # frequency come as a pair -- a frequency is only meaningful for the
+        # shaper type it was measured for. Validated here, at startup:
+        # SET_INPUT_SHAPER refusing it would only surface mid tool change.
+        self.shaper = {}
+        for axis in 'xy':
+            type_key, freq_key = f'shaper_type_{axis}', f'shaper_freq_{axis}'
+            shaper_type = config.get(type_key, None)
+            has_freq = config.get(freq_key, None) is not None
+            if (shaper_type is not None) != has_freq:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: {type_key} and {freq_key} "
+                    f"come as a pair (SHAPER_CALIBRATE recommends both)")
+            if shaper_type is None:
+                continue
+            shaper_type = shaper_type.strip().lower()
+            cfg = _shaper_cfg(shaper_type)
+            if cfg is None:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: unsupported {type_key} "
+                    f"'{shaper_type}'")
+            max_damping = getattr(cfg, 'max_damping_ratio', None)
+            damping = _global_damping(config, axis)
+            if max_damping is not None and damping > max_damping:
+                raise config.error(
+                    f"vortac_tool {self.tool_id}: {type_key} '{shaper_type}' "
+                    f"allows damping_ratio_{axis} up to {max_damping}, but "
+                    f"[input_shaper] sets {damping}")
+            self.shaper[axis] = (
+                shaper_type, config.getfloat(freq_key, minval=0.0))
 
         if self.available and self.dock_sense_pin and self.grab_sense_pin:
             buttons = self.printer.load_object(config, 'buttons')
@@ -204,6 +318,27 @@ class VortacTool:
         self.dock_positions.setdefault(dock_name, {}).update(
             {'x': float(x), 'y': float(y), 'z': float(z)})
 
+    def set_measured_offset_z(self, value):
+        """Persist a measured Z offset (user runs SAVE_CONFIG). Only call
+        through vortac_manager.set_tool_offset_z, which keeps the live gcode
+        offset consistent."""
+        self.printer.lookup_object('configfile').set(
+            self.name, 'measured_offset_z', f'{value:.4f}')
+        self.measured_offset_z = value
+        self.gcode_offset_z = value
+
+    def set_measured_offset_xy(self, x, y):
+        """Persist a measured XY nozzle offset (user runs SAVE_CONFIG). Only
+        call through vortac_manager.set_tool_offset_xy, which keeps the live
+        gcode offset consistent."""
+        cfg = self.printer.lookup_object('configfile')
+        cfg.set(self.name, 'measured_offset_x', f'{x:.4f}')
+        cfg.set(self.name, 'measured_offset_y', f'{y:.4f}')
+        self.measured_offset_x = self.nozzle_offset_x = x
+        self.measured_offset_y = self.nozzle_offset_y = y
+        self.gcode_offset_x = x - self.probe_x
+        self.gcode_offset_y = y - self.probe_y
+
     # --------------------------------------------------------------------
     # Status (for Mainsail/Fluidd dashboards and templates)
     # --------------------------------------------------------------------
@@ -218,9 +353,14 @@ class VortacTool:
             'display_name': self.display_name,
             'available': self.available,
             'home_dock': self.home_dock,
+            'nozzle_offset_x': self.nozzle_offset_x,
+            'nozzle_offset_y': self.nozzle_offset_y,
             'gcode_offset_x': self.gcode_offset_x,
             'gcode_offset_y': self.gcode_offset_y,
             'gcode_offset_z': self.gcode_offset_z,
+            'measured_offset_x': self.measured_offset_x,
+            'measured_offset_y': self.measured_offset_y,
+            'measured_offset_z': self.measured_offset_z,
             # Whether this tool overrides the manager's shared hooks
             'has_activate_gcode': self.tool_activate_gcode is not None,
             'has_deactivate_gcode': self.tool_deactivate_gcode is not None,

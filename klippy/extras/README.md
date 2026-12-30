@@ -234,6 +234,12 @@ MCU pin chips before extras run.
 - **Templates:** `tool_activate_gcode`, `tool_deactivate_gcode` — run by
   manager around the dock motion. Jinja context: `tool` (this VortacTool),
   `dock=None`, `params`.
+- **Input shaper (optional):** `shaper_type_x/y` + `shaper_freq_x/y`, a
+  type/frequency pair per axis (`tool.shaper`, axis → (type, freq)). Axes
+  without values use the global `[input_shaper]`. Validated at startup:
+  a type the running Klipper knows (newer Klipper also accepts
+  `mzv(n=3, t=0.75)`; its parameters are checked only on apply) and the global
+  `damping_ratio_<axis>` within that type's limit.
 
 ### `vortac_manager.py` — `[vortac_manager]`
 
@@ -260,12 +266,22 @@ display names like `miniGrey`. `TOOL=` parameters accept the tool name
   `VORTAC_DOCK_CAL_STATUS`, `VORTAC_DOCK_CAL_SAVE`,
   `VORTAC_DOCK_SAVE_POS TOOL=<name>|Tn DOCK=dockN`,
   `VORTAC_DOCK_POWER [DOCK=dockN VALUE=0|1 [ONLY=1] [FORCE=1]]`,
-  `VORTAC_STATUS_LED [MODE=sense|power|detected]`.
+  `VORTAC_STATUS_LED [MODE=sense|power|detected]`,
+  `VORTAC_SHAPER_CALIBRATE [AXIS=…]` (`SHAPER_CALIBRATE` with
+  `CHIPS="adxl345 <held tool's display_name>"`, other params passed through
+  re-quoted; refuses without a held tool, the chip or `[resonance_tester]`).
+- **Input shaper:** once any available tool sets its own shaper values,
+  `_sync_active_tool` runs `SET_INPUT_SHAPER` (tool values, else the global
+  `[input_shaper]` ones, read at startup) on every path that establishes the
+  held tool: tool change, `Tn` on the held tool, `VORTAC_DETECT`,
+  `VORTAC_SET_CURRENT_TOOL`. `[input_shaper]` is then required. Without
+  per-tool values the shaper is never touched.
 - **Tool change sequence** in `_change_to`:
   `tool_deactivate_gcode` → `VORTAC_GANTRY_FLAT` (dock frame: mesh suspended,
   gcode offset parked and taken over) → `_park_at_dock(current)`
   → `_fetch_from_dock(target)` → `VORTAC_GANTRY_TILT` (print frame) →
-  `ACTIVATE_EXTRUDER EXTRUDER=<extruder_name>` → `SET_GCODE_OFFSET`
+  `ACTIVATE_EXTRUDER EXTRUDER=<extruder_name>` (+ `SET_INPUT_SHAPER`, see
+  above) → `SET_GCODE_OFFSET`
   (arriving tool's offsets + the carried babystep) → `tool_activate_gcode`.
   Without `[vortac_qgl_state]` the manager does the zeroing and the mesh
   suspension itself. The carried adjustment lives on the manager
